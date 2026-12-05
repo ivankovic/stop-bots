@@ -49,23 +49,36 @@ What 0.1 is **not**: feature-complete. No new detectors or feeds are needed for 
 
 ### 1.0 — trustworthy unattended, with a written compatibility promise
 
+Where each stood at `1.0.0`:
+
 - A documented compatibility policy: CLI verbs and flags, settings, generated-file
   markers and paths change only with a deprecation period of one minor release, with
-  warnings.
-- Upgrades from **any** 0.1+ database tested in CI.
-- Detection is time-windowed everywhere; repeat offenders escalate.
+  warnings. *Done, and stricter:* `RELEASING.md`'s "Versioning" keeps a deprecated name
+  working until the next major release, and using it warns on stderr.
+- Upgrades from **any** 0.1+ database tested in CI. *Done:* `tests/upgrade.rs` opens
+  every release's database and generated files, `RELEASES` lists all of them, and each
+  release adds its fixture (step 8 of "Releasing").
+- Detection is time-windowed everywhere; repeat offenders escalate. *Done:* every
+  detector has a window, and a repeat offender's block doubles up to 90 days.
 - Bounded, measured resource use on a large host (a 1 GB log, 100k blocked ranges) with a
-  benchmark that fails CI on regression.
+  benchmark that fails CI on regression. *Done:* `tests/bench.rs` and CI's `bench` job.
 - Default behaviour never changes silently on upgrade — a new detector arrives *off* on an
-  existing install and is announced, however safe it looks.
-- Machine-readable output (`--json`) for anything a script would want to read.
-- Packaging (APT, AUR, Gentoo) updated by the release pipeline, not by hand.
-- Used on hosts the author doesn't run, with issues coming from them.
+  existing install and is announced, however safe it looks. *Done for settings:* new
+  detectors and repeat-offender escalation arrive off on an existing install. Bot lists
+  and address ranges are data, not defaults: a downloaded list changes whenever its
+  upstream does, and the built-in list follows the same rule. `RELEASING.md`'s "Not in
+  the contract" says so.
+- Machine-readable output (`--json`) for anything a script would want to read. *Done:*
+  `status`, `why`, `log` and every `list-*`.
+- Packaging (APT, AUR, Gentoo) updated by the release pipeline, not by hand. *Narrowed
+  to APT and dnf,* which the release pipeline publishes. The AUR and Gentoo packages
+  stay a manual step after each release (`packaging/bump.py`) and may lag it.
+- Used on hosts the author doesn't run, with issues coming from them. *Waived,* as the
+  0.1 soak was: one outside user and one issue by `1.0.0`. The contract above is what
+  1.0 promises; outside use is what will test it.
 
-**A suggested change to `RELEASING.md`:** it says designing the library API deliberately is
-a prerequisite for 1.0. I'd drop that. The product is the binary; a designed Rust API is a
-second product with its own users, and nobody has asked for it. Hiding the library for good
-is the cheaper and more honest 1.0.
+The library API is not a prerequisite: `src/lib.rs` is hidden and unsupported, and
+`RELEASING.md` says so.
 
 ---
 

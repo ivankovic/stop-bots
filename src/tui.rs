@@ -56,7 +56,15 @@ impl Theme {
     /// set to "fg;bg" color-index pairs. There isn't always enough information
     /// to get this right (see README) — hence the manual 'c' toggle.
     pub fn detect() -> Self {
-        if let Ok(colorfgbg) = std::env::var("COLORFGBG") {
+        Self::from_colorfgbg(std::env::var("COLORFGBG").ok().as_deref())
+    }
+
+    /// [`detect`](Self::detect)'s decision, given the variable's value. Kept
+    /// apart so the tests need not set the variable: the environment is
+    /// shared by every test thread, and two tests setting and clearing it in
+    /// parallel failed each other.
+    fn from_colorfgbg(colorfgbg: Option<&str>) -> Self {
+        if let Some(colorfgbg) = colorfgbg {
             if let Some(bg) = colorfgbg.split(';').next_back() {
                 if let Ok(bg) = bg.parse::<u8>() {
                     // Background color indices 7 (white) and 15 (bright white)
@@ -990,19 +998,24 @@ mod tests {
 
     #[test]
     fn theme_detect_falls_back_to_dark_without_a_signal() {
-        // Safe to clear: this test doesn't run concurrently with anything
-        // else that reads COLORFGBG, and we restore it isn't set afterward.
-        unsafe { std::env::remove_var("COLORFGBG") };
-        assert_eq!(Theme::detect(), Theme::Dark);
+        assert_eq!(Theme::from_colorfgbg(None), Theme::Dark);
+        assert_eq!(Theme::from_colorfgbg(Some("default;default")), Theme::Dark);
     }
 
     #[test]
     fn theme_detect_reads_colorfgbg_background_index() {
-        unsafe { std::env::set_var("COLORFGBG", "15;0") };
-        assert_eq!(Theme::detect(), Theme::Dark);
-        unsafe { std::env::set_var("COLORFGBG", "0;15") };
-        assert_eq!(Theme::detect(), Theme::Light);
-        unsafe { std::env::remove_var("COLORFGBG") };
+        for (colorfgbg, expected) in [
+            ("15;0", Theme::Dark),
+            ("0;15", Theme::Light),
+            ("0;7", Theme::Light),
+            ("15;default;0", Theme::Dark),
+        ] {
+            assert_eq!(
+                Theme::from_colorfgbg(Some(colorfgbg)),
+                expected,
+                "COLORFGBG={colorfgbg}"
+            );
+        }
     }
 
     #[test]
