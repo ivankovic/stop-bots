@@ -8,6 +8,18 @@ covered: it can change in any release. `RELEASING.md` says what counts as breaki
 
 ## [Unreleased]
 
+### Added
+
+- **30 more bots in the stop-bots enhanced list**, from a fifth pass over the same host's
+  log (user agents first seen from 2026-09-20 to 2026-12-05): probes (`pbx-fleet-scan`,
+  `IssabelCheck`, `NetScaler-Scanner`, `CMSFingerprint`, `BugBountyScanner`,
+  `PolylaneScan`), attack-surface mappers (`CriminalIP`, `Shadowserver`, `InternetData.io`,
+  `ipbase-scanner`, `presignscan`, `CGrab`), lead, domain-intelligence and SEO crawlers
+  (`email-guesser`, `DomainMetaDataBot`, `hexide-ct-indexer`, `TrustedByPeople`,
+  `AgentTrustBot`, `CrolBot` and others) as scanners; Alibaba's `TokenFoundryBot` and
+  `pretrain-web-crawler` as AI crawlers; and `YepBot`, `BlogSearchBot`, `watrsearch` and
+  `IndieIndexBot` as search engines, allowed by default.
+
 ## [0.11.1] — 2026-11-11
 
 An RPM and a dnf repository for Fedora and RHEL, and a release pipeline that trusts less.
