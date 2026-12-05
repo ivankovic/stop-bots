@@ -422,6 +422,15 @@ break; from `1.0.0` on, nothing in the contract below breaks before `2.0.0`.
   documentation says there is no supported Rust API, and any of it can change in any
   release, patch releases included. The product is the binary; a designed library would
   be a second product with its own users, and nobody has asked for one.
+- **The lists it blocks from:** the bots in the built-in list and the downloaded ones,
+  country, hosting and crawler address ranges, and reputation and egress feeds. They are
+  data, not defaults. A downloaded list changes whenever its upstream does, so no
+  release could promise it stable, and the built-in list is held to the same rule so
+  that the two behave alike: a release may add a bot to it, and an existing host then
+  treats that bot as its category settings say, without marking it new. The changelog
+  names what a release adds. What *is* a default is the settings that act on the lists
+  (a category blocked or allowed, a detector on or off), and those never change on an
+  existing install.
 
 ### Breaking, adding and deprecating
 
@@ -456,7 +465,8 @@ In particular an Apache host cannot go back from `0.2.0` to `0.1.x` without remo
 - **Platforms:** Debian and Ubuntu with systemd, from the APT repository, the release
   binaries or `cargo install`. The RPM is checked to install and upgrade on Fedora and
   Rocky Linux 8 and 9 (CI's `rpm` job); stop-bots itself is not tested there. Arch Linux through the AUR and Gentoo through GURU, once
-  each is published from `packaging/`. Anything else may work (the binaries are static)
+  each is published from `packaging/`; those two are updated by hand after a release
+  (step 7), not by the release pipeline, and can lag it. Anything else may work (the binaries are static)
   but is not tested.
 - **Security fixes** go into a new release of the latest minor only; nothing is
   backported (see `SECURITY.md`).

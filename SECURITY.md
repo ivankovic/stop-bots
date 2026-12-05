@@ -5,15 +5,15 @@
 Exactly one version is supported: the latest release of the latest minor. Fixes go into
 a new release of that minor rather than being backported to older ones.
 
-| Version                | Supported |
-| ---------------------- | --------- |
-| latest minor (`0.4.x`) | yes       |
-| anything older         | no        |
+| Version                            | Supported |
+| ---------------------------------- | --------- |
+| the latest release, `1.x` or later | yes       |
+| anything older, and all of `0.x`   | no        |
 
 From `1.0.0`, a patch or minor release keeps the command line, the `--json` output, the
 database and the generated files compatible (see "Versioning" in `RELEASING.md`), so
-moving to the latest release to get a fix never means reconfiguring. Before `1.0.0` the
-same holds for a patch release within a minor. The Rust library is not a supported API: a
+moving to the latest `1.x` release to get a fix never means reconfiguring. Nothing from
+`0.x` is supported. The Rust library is not a supported API: a
 flaw in it is in scope when the `stop-bots` program can reach it, not when only other Rust
 code calling the library could.
 
