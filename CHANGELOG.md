@@ -20,6 +20,13 @@ covered: it can change in any release. `RELEASING.md` says what counts as breaki
   `pretrain-web-crawler` as AI crawlers; and `YepBot`, `BlogSearchBot`, `watrsearch` and
   `IndieIndexBot` as search engines, allowed by default.
 
+### Security
+
+- **`url` 2.5.9**, for RUSTSEC-2026-0592 (a stack overflow in `Url::origin()` on nested
+  `blob:` URLs), and `quinn-proto` 0.11.19 and `quinn-udp` 0.5.16 in `Cargo.lock` for
+  RUSTSEC-2026-0523, -0524 and -0538. stop-bots never calls `Url::origin()`, and the QUIC
+  crates are not compiled into it; the update is so that `cargo audit` passes again.
+
 ## [0.11.1] — 2026-11-11
 
 An RPM and a dnf repository for Fedora and RHEL, and a release pipeline that trusts less.
