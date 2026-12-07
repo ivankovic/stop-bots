@@ -46,6 +46,10 @@ left them, and going back to 0.11.1 works.
   `blob:` URLs), and `quinn-proto` 0.11.19 and `quinn-udp` 0.5.16 in `Cargo.lock` for
   RUSTSEC-2026-0523, -0524 and -0538. stop-bots never calls `Url::origin()`, and the QUIC
   crates are not compiled into it; the update is so that `cargo audit` passes again.
+- **`serde_json` 1.0.157**, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650: before it,
+  deserializing a `RawValue` from a map skipped validation, and parsing a deeply nested
+  `Value` could overflow the stack. stop-bots parses into `Value` only for journal fields
+  as `journalctl` writes them, which are flat, and uses no `RawValue`.
 
 ## [0.11.1] — 2026-11-11
 
