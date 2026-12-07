@@ -9,7 +9,7 @@ covered: it can change in any release. `RELEASING.md` says what counts as breaki
 
 ## [Unreleased]
 
-## [1.0.0] — 2026-12-05
+## [1.0.0] — 2026-12-07
 
 The compatibility promise. From this release the command line, the `--json` output, the
 database, the files stop-bots writes and the paths it uses do not break before `2.0.0`
