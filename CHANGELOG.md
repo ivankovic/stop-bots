@@ -2,11 +2,50 @@
 
 Notable changes per release. Versions follow [semver](https://semver.org) for the
 program: its command line, its database, the files it writes and the paths it uses.
-While the version is `0.0.x` any release may break those; from `0.1.0` a patch release
-breaks none of them. The Rust library in `src/lib.rs` is not a supported API and is not
+From `1.0.0` no release breaks those before `2.0.0`; a name being retired keeps working,
+with a warning, until then. Before that, `0.0.x` releases could break anything and `0.x`
+minors could break what the previous minor wrote. The Rust library in `src/lib.rs` is not a supported API and is not
 covered: it can change in any release. `RELEASING.md` says what counts as breaking.
 
 ## [Unreleased]
+
+## [1.0.0] — 2026-12-07
+
+The compatibility promise. From this release the command line, the `--json` output, the
+database, the files stop-bots writes and the paths it uses do not break before `2.0.0`
+("Versioning" in `RELEASING.md` says exactly what is covered). The program is 0.11.1 with
+30 more bots in the built-in list and a dependency update.
+
+**Before upgrading:** nothing to do. The database and the files it writes are as 0.11.1
+left them, and going back to 0.11.1 works.
+
+### Changed
+
+- **What 1.0 promises, written down.** The bot lists and address ranges stop-bots blocks
+  from are data, not defaults: a release may add to the built-in list, and an existing
+  host blocks a new bot if its category is blocked there. The settings that act on the
+  lists never change on an existing install. The AUR and Gentoo packages are updated by
+  hand after a release and can lag it; the `.deb`, the `.rpm` and both repositories
+  come from the release itself. `SECURITY.md` supports the latest `1.x` release.
+
+### Added
+
+- **30 more bots in the stop-bots enhanced list**, from a fifth pass over the same host's
+  log (user agents first seen from 2026-09-20 to 2026-12-05): probes (`pbx-fleet-scan`,
+  `IssabelCheck`, `NetScaler-Scanner`, `CMSFingerprint`, `BugBountyScanner`,
+  `PolylaneScan`), attack-surface mappers (`CriminalIP`, `Shadowserver`, `InternetData.io`,
+  `ipbase-scanner`, `presignscan`, `CGrab`), lead, domain-intelligence and SEO crawlers
+  (`email-guesser`, `DomainMetaDataBot`, `hexide-ct-indexer`, `TrustedByPeople`,
+  `AgentTrustBot`, `CrolBot` and others) as scanners; Alibaba's `TokenFoundryBot` and
+  `pretrain-web-crawler` as AI crawlers; and `YepBot`, `BlogSearchBot`, `watrsearch` and
+  `IndieIndexBot` as search engines, allowed by default.
+
+### Security
+
+- **`url` 2.5.9**, for RUSTSEC-2026-0592 (a stack overflow in `Url::origin()` on nested
+  `blob:` URLs), and `quinn-proto` 0.11.19 and `quinn-udp` 0.5.16 in `Cargo.lock` for
+  RUSTSEC-2026-0523, -0524 and -0538. stop-bots never calls `Url::origin()`, and the QUIC
+  crates are not compiled into it; the update is so that `cargo audit` passes again.
 
 ## [0.11.1] — 2026-11-11
 
@@ -3090,7 +3129,8 @@ installable, starting with the blocking the crate was built for.
   now one shared client (60s total, 10s connect, 5 redirects) and a 32MB cap
   enforced against both the declared length and the bytes actually arriving.
 
-[Unreleased]: https://github.com/ivankovic/stop-bots/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/ivankovic/stop-bots/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/ivankovic/stop-bots/compare/v0.11.1...v1.0.0
 [0.11.1]: https://github.com/ivankovic/stop-bots/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/ivankovic/stop-bots/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/ivankovic/stop-bots/compare/v0.9.0...v0.10.0
