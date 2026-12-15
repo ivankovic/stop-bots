@@ -591,6 +591,105 @@ const EXTRAS: &[(&str, &str, Kind)] = &[
     ("BlogSearchBot", "BlogSearchBot", Kind::Search),
     ("watrsearch", "watrsearch", Kind::Search),
     ("IndieIndexBot", "IndieIndexBot", Kind::Search),
+    // ---- a sixth pass, 2026-12-15 ----
+    // www's database through 2026-12-15: 1,966 distinct user agents in
+    // `user_agent_stats`, matched against all 1,826 patterns the host
+    // carries (the three upstream lists plus this one at 1.0.0). The 55
+    // that matched nothing and name themselves a bot or crawler are
+    // below, generalised to the bare name as always. All of them were
+    // being served 200s, not turned away.
+    //
+    // Scanners and probe tools, by volume:
+    ("CoinCreatorScanner", "CoinCreatorScanner", Kind::Scanner),
+    (
+        "metabase-cve-2026-72898-detect",
+        "metabase-cve-2026-72898-detect",
+        Kind::Scanner,
+    ),
+    ("h9p3r.fr bot", "h9p3r.fr", Kind::Scanner),
+    (
+        "wp-cve-2026-87902-validator",
+        "wp-cve-2026-87902-validator",
+        Kind::Scanner,
+    ),
+    // Lead-gen, domain-intelligence, SEO and feed crawlers:
+    ("BoehmBot", "BoehmBot", Kind::Scanner),
+    ("ArgusBot", "ArgusBot", Kind::Scanner),
+    ("findthem-bot", "findthem-bot", Kind::Scanner),
+    ("EchidnaBot", "EchidnaBot", Kind::Scanner),
+    ("ClonityBot", "ClonityBot", Kind::Scanner),
+    ("LeesteeBot", "LeesteeBot", Kind::Scanner),
+    (
+        "BridgeWorkspaceFeedCheck",
+        "BridgeWorkspaceFeedCheck",
+        Kind::Scanner,
+    ),
+    ("RSSAmplifierBot", "RSSAmplifierBot", Kind::Scanner),
+    ("PageHubBot", "PageHubBot", Kind::Scanner),
+    ("PlumBot", "PlumBot", Kind::Scanner),
+    ("BokieMetadataBot", "BokieMetadataBot", Kind::Scanner),
+    ("StumbleIndexer", "StumbleIndexer", Kind::Scanner),
+    ("HypeScrollBot", "HypeScrollBot", Kind::Scanner),
+    ("HAWK-crawler", "HAWK-crawler", Kind::Scanner),
+    ("AMLE-SiteCheck", "AMLE-SiteCheck", Kind::Scanner),
+    ("MyFnBBot", "MyFnBBot", Kind::Scanner),
+    ("AntiCloneBot", "AntiCloneBot", Kind::Scanner),
+    ("PortolanTalentBot", "PortolanTalentBot", Kind::Scanner),
+    ("WebflowIndexer", "WebflowIndexer", Kind::Scanner),
+    ("NettDomainsBot", "NettDomainsBot", Kind::Scanner),
+    ("YilviBot", "YilviBot", Kind::Scanner),
+    (
+        "SubstanceOutreachBot",
+        "SubstanceOutreachBot",
+        Kind::Scanner,
+    ),
+    ("AtlasHub-AvailabilityCheck", "AtlasHub", Kind::Scanner),
+    // Small "research" crawlers and catalogs; `research-crawler` covers
+    // the academic-, blog- and hyphenated variants in one entry.
+    ("research-crawler", "research-crawler", Kind::Scanner),
+    ("BlogResearchCrawler", "BlogResearchCrawler", Kind::Scanner),
+    // datainsights.nl's; a bare `researchbot` would swallow
+    // NewsletterFormResearchBot, so the operator's domain keys it.
+    (
+        "researchbot (datainsights.nl)",
+        "datainsights.nl",
+        Kind::Scanner,
+    ),
+    ("BigCrawl", "BigCrawl", Kind::Scanner),
+    (
+        "CrawlForge-SiteIdentity",
+        "CrawlForge-SiteIdentity",
+        Kind::Scanner,
+    ),
+    ("studio-crawler", "studio-crawler", Kind::Scanner),
+    ("domains-crawler", "domains-crawler", Kind::Scanner),
+    ("domainscan", "domainscan", Kind::Scanner),
+    ("ArinEdge-RSS-Directory-Research", "ArinEdge", Kind::Scanner),
+    ("TasteModel-research", "TasteModel", Kind::Scanner),
+    (
+        "EMAIL-EU-Academic-Crawler",
+        "EMAIL-EU-Academic-Crawler",
+        Kind::Scanner,
+    ),
+    ("DXNA", "dxna.dev", Kind::Scanner),
+    ("keys-so-bot", "keys-so-bot", Kind::Scanner),
+    ("quiethumans", "quiethumans", Kind::Scanner),
+    // Feed readers and uptime monitors, one or two hits each.
+    // `FeedFetcher` also covers MuutedFeedFetcher.
+    ("FeedFetcher", "FeedFetcher", Kind::Scanner),
+    ("feedscan", "feedscan", Kind::Scanner),
+    ("feedhive-bot", "feedhive-bot", Kind::Scanner),
+    (
+        "awesome-rss feed health checker",
+        "awesome-rss",
+        Kind::Scanner,
+    ),
+    ("InfoHub feed-pack validator", "InfoHub", Kind::Scanner),
+    (
+        "DER TLS Expiry Monitor",
+        "TLS Expiry Monitor",
+        Kind::Scanner,
+    ),
 ];
 
 /// The built-in list as `NewBot` rows.

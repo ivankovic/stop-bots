@@ -9,6 +9,13 @@ covered: it can change in any release. `RELEASING.md` says what counts as breaki
 
 ## [Unreleased]
 
+### Added
+
+- **46 more bots in the built-in `stop-bots-extras` list**, from www's recorded user agents
+  through 2026-12-15: 55 user agents that matched no upstream pattern and were being served
+  200s — lead-gen and SEO crawlers (BoehmBot, ClonityBot, WebflowIndexer, AntiCloneBot…),
+  CVE probe tools, small research crawlers and feed checkers.
+
 ### Fixed
 
 - **The exposure check's own requests are left out of the log behind Docker too.** It asks

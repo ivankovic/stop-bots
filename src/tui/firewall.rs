@@ -1519,11 +1519,19 @@ mod tests {
         press(&mut screen, &db, KeyCode::PageDown);
         assert_eq!(screen.ssh_state.selected(), Some(crate::tui::PAGE_STEP));
         press(&mut screen, &db, KeyCode::PageDown);
-        assert_eq!(screen.ssh_state.selected(), Some(29), "clamps at the last row");
+        assert_eq!(
+            screen.ssh_state.selected(),
+            Some(29),
+            "clamps at the last row"
+        );
         press(&mut screen, &db, KeyCode::PageUp);
         assert_eq!(screen.ssh_state.selected(), Some(9));
         press(&mut screen, &db, KeyCode::PageUp);
-        assert_eq!(screen.ssh_state.selected(), Some(0), "clamps at the first row");
+        assert_eq!(
+            screen.ssh_state.selected(),
+            Some(0),
+            "clamps at the first row"
+        );
     }
 
     fn press(screen: &mut Firewall, db: &Db, code: KeyCode) -> (KeyOutcome, Option<String>) {
