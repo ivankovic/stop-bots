@@ -116,6 +116,13 @@ impl Palette {
                 let last = self.matches().len().saturating_sub(1);
                 self.selected = (self.selected + 1).min(last);
             }
+            KeyCode::PageUp => {
+                self.selected = self.selected.saturating_sub(crate::tui::PAGE_STEP);
+            }
+            KeyCode::PageDown => {
+                let last = self.matches().len().saturating_sub(1);
+                self.selected = (self.selected + crate::tui::PAGE_STEP).min(last);
+            }
             KeyCode::Backspace => {
                 self.query.pop();
                 self.selected = 0;
@@ -308,6 +315,33 @@ mod tests {
             p.selected_action(),
             Some(Action::Key(Screen::Dashboard, KeyCode::Char('a')))
         );
+    }
+
+    #[test]
+    fn page_down_jumps_a_page_and_clamps_at_the_last_match() {
+        let mut p = Palette::new(
+            (0..30)
+                .map(|i| Command {
+                    label: format!("Command {i}"),
+                    hint: "",
+                    action: Action::Quit,
+                })
+                .collect(),
+        );
+        assert_eq!(p.selected, 0);
+
+        p.handle_key(KeyCode::PageDown);
+        assert_eq!(
+            p.selected,
+            crate::tui::PAGE_STEP,
+            "a page, not a single row"
+        );
+        p.handle_key(KeyCode::PageDown);
+        assert_eq!(p.selected, 29, "clamped at the last of 30");
+        p.handle_key(KeyCode::PageUp);
+        assert_eq!(p.selected, 9);
+        p.handle_key(KeyCode::PageUp);
+        assert_eq!(p.selected, 0, "clamped at the first");
     }
 
     #[test]

@@ -913,6 +913,10 @@ impl SiteDetail {
                         self.categories_state.select_next();
                     }
                 }
+                KeyCode::PageUp => crate::tui::page_up(&mut self.categories_state),
+                KeyCode::PageDown => {
+                    crate::tui::page_down(&mut self.categories_state, CATEGORIES.len())
+                }
                 KeyCode::Enter | KeyCode::Char(' ') => self.open_category_popup(),
                 KeyCode::Char('/') => self.focus = Focus::Search,
                 _ => return Ok(KeyOutcome::Ignored),
@@ -934,6 +938,10 @@ impl SiteDetail {
                         self.focus = Focus::Exemptions;
                         self.exemptions_state.select(Some(0));
                     }
+                }
+                KeyCode::PageUp => crate::tui::page_up(&mut self.options_state),
+                KeyCode::PageDown => {
+                    crate::tui::page_down(&mut self.options_state, OPTION_ROWS)
                 }
                 KeyCode::Enter if self.options_state.selected() == Some(MODSEC_ROW) => {
                     self.open_findings();
@@ -959,6 +967,12 @@ impl SiteDetail {
                         self.exemptions_state.select_next();
                     }
                 }
+                KeyCode::PageUp => crate::tui::page_up(&mut self.exemptions_state),
+                KeyCode::PageDown => {
+                    // +1 for the fixed "add a path" row.
+                    let len = self.exemptions.len() + 1;
+                    crate::tui::page_down(&mut self.exemptions_state, len);
+                }
                 KeyCode::Enter | KeyCode::Char(' ') => {
                     return self.activate_exemption_row(db, message)
                 }
@@ -971,6 +985,11 @@ impl SiteDetail {
                 KeyCode::Esc => self.focus = Focus::Categories,
                 KeyCode::Up => self.results_state.select_previous(),
                 KeyCode::Down => self.results_state.select_next(),
+                KeyCode::PageUp => crate::tui::page_up(&mut self.results_state),
+                KeyCode::PageDown => {
+                    let len = self.filtered_bots().len();
+                    crate::tui::page_down(&mut self.results_state, len);
+                }
                 KeyCode::Enter => self.open_bot_popup(),
                 KeyCode::Backspace => {
                     self.query.pop();
@@ -1207,6 +1226,11 @@ impl SiteDetail {
             KeyCode::Down | KeyCode::Char('j') => {
                 findings.selected =
                     (findings.selected + 1).min(findings.rows.len().saturating_sub(1));
+            }
+            KeyCode::PageUp => crate::tui::page_up_cursor(&mut findings.selected),
+            KeyCode::PageDown => {
+                let len = findings.rows.len();
+                crate::tui::page_down_cursor(&mut findings.selected, len);
             }
             KeyCode::Char('x') => {
                 let Some(finding) = findings.rows.get(findings.selected) else {

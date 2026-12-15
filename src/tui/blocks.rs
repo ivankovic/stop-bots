@@ -314,7 +314,7 @@ impl Blocks {
                     self.query.search.push(c);
                     self.reload(db, 0)?;
                 }
-                KeyCode::Up | KeyCode::Down => {
+                KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown => {
                     self.searching = false;
                     return self.handle(key, db, message);
                 }

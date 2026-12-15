@@ -323,6 +323,14 @@ impl BotSettings {
                     popup.selected = (popup.selected + 1).min(popup.options.len() - 1);
                     return Ok(KeyOutcome::Consumed);
                 }
+                KeyCode::PageUp => {
+                    crate::tui::page_up_cursor(&mut popup.selected);
+                    return Ok(KeyOutcome::Consumed);
+                }
+                KeyCode::PageDown => {
+                    crate::tui::page_down_cursor(&mut popup.selected, popup.options.len());
+                    return Ok(KeyOutcome::Consumed);
+                }
                 KeyCode::Enter | KeyCode::Char(' ') => {
                     let popup = self.popup.take().expect("checked above");
                     if matches!(popup.target, PopupTarget::Source(_)) {
@@ -360,6 +368,10 @@ impl BotSettings {
                 KeyCode::Esc => return Ok(KeyOutcome::Back),
                 KeyCode::Up | KeyCode::Char('k') => self.sources_state.select_previous(),
                 KeyCode::Down | KeyCode::Char('j') => self.sources_state.select_next(),
+                KeyCode::PageUp => crate::tui::page_up(&mut self.sources_state),
+                KeyCode::PageDown => {
+                    crate::tui::page_down(&mut self.sources_state, self.sources.len())
+                }
                 KeyCode::Enter | KeyCode::Char(' ') => self.open_source_popup(),
                 KeyCode::Char('/') => self.focus = Focus::Search,
                 _ => return Ok(KeyOutcome::Ignored),
@@ -372,6 +384,11 @@ impl BotSettings {
                 KeyCode::Esc => self.focus = Focus::Sources,
                 KeyCode::Up => self.results_state.select_previous(),
                 KeyCode::Down => self.results_state.select_next(),
+                KeyCode::PageUp => crate::tui::page_up(&mut self.results_state),
+                KeyCode::PageDown => {
+                    let len = self.filtered_bots().len();
+                    crate::tui::page_down(&mut self.results_state, len);
+                }
                 KeyCode::Enter => self.open_bot_popup(),
                 KeyCode::Backspace => {
                     self.query.pop();
@@ -789,6 +806,73 @@ mod tests {
         let popup = screen.popup.as_ref().unwrap();
         assert!(matches!(popup.target, PopupTarget::Source(_)));
         assert_eq!(popup.selected, 0); // Cancel
+    }
+
+    #[test]
+    fn page_down_jumps_a_page_in_the_sources_list_and_clamps() {
+        let db = Db::open_in_memory().unwrap();
+        for i in 0..25 {
+            db.upsert_source(&crate::db::Source {
+                id: format!("src{i}"),
+                name: format!("Source {i}"),
+                url: "https://example.invalid".to_string(),
+                last_fetched_at: None,
+                bot_count: 0,
+            })
+            .unwrap();
+        }
+        let mut screen = BotSettings::default();
+        screen.refresh(&db).unwrap();
+        assert_eq!(screen.sources.len(), 25);
+        let mut message = None;
+
+        screen
+            .handle_key(KeyEvent::from(KeyCode::PageDown), &db, &mut message)
+            .unwrap();
+        assert_eq!(screen.sources_state.selected(), Some(crate::tui::PAGE_STEP));
+        screen
+            .handle_key(KeyEvent::from(KeyCode::PageDown), &db, &mut message)
+            .unwrap();
+        assert_eq!(screen.sources_state.selected(), Some(24), "clamps at the last");
+        screen
+            .handle_key(KeyEvent::from(KeyCode::PageUp), &db, &mut message)
+            .unwrap();
+        assert_eq!(screen.sources_state.selected(), Some(4));
+    }
+
+    #[test]
+    fn page_down_jumps_a_page_in_the_search_results() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_source(&crate::db::Source {
+            id: "test".to_string(),
+            name: "Test".to_string(),
+            url: "https://example.invalid".to_string(),
+            last_fetched_at: None,
+            bot_count: 0,
+        })
+        .unwrap();
+        for i in 0..25 {
+            db.upsert_bot(&NewBot {
+                slug: format!("bot{i}"),
+                name: format!("Bot {i}"),
+                is_ai: false,
+                is_search_engine: false,
+                is_scanner: false,
+                user_agent_pattern: format!("bot{i}-ua"),
+                source_id: "test".to_string(),
+            })
+            .unwrap();
+        }
+        let mut screen = BotSettings::default();
+        screen.refresh(&db).unwrap();
+        search_for(&mut screen, &db, "bot");
+        assert_eq!(screen.filtered_bots().len(), 25);
+        let mut message = None;
+
+        screen
+            .handle_key(KeyEvent::from(KeyCode::PageDown), &db, &mut message)
+            .unwrap();
+        assert_eq!(screen.results_state.selected(), Some(crate::tui::PAGE_STEP));
     }
 
     #[test]

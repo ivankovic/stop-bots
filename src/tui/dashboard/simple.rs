@@ -440,6 +440,10 @@ impl Dashboard {
                         self.list_state.select_next();
                     }
                 }
+                KeyCode::PageUp => crate::tui::page_up(&mut self.list_state),
+                KeyCode::PageDown => {
+                    crate::tui::page_down(&mut self.list_state, SIMPLE_POLICY_ROWS)
+                }
                 KeyCode::Enter | KeyCode::Char(' ') => {
                     if self.list_state.selected() == Some(0) && !self.humans_only {
                         self.popup = Some(Popup::Confirm {
@@ -469,6 +473,12 @@ impl Dashboard {
                         self.countries_state.select_next();
                     }
                 }
+                KeyCode::PageUp => crate::tui::page_up(&mut self.countries_state),
+                KeyCode::PageDown => {
+                    // +1 for the fixed "add a country" row.
+                    let len = self.selected_countries.len() + 1;
+                    crate::tui::page_down(&mut self.countries_state, len);
+                }
                 KeyCode::Enter | KeyCode::Char(' ') => {
                     return Ok(self.activate_country_row(message));
                 }
@@ -491,6 +501,10 @@ impl Dashboard {
                     if self.essentials_state.selected().unwrap_or(0) + 1 < ESSENTIAL_ROWS {
                         self.essentials_state.select_next();
                     }
+                }
+                KeyCode::PageUp => crate::tui::page_up(&mut self.essentials_state),
+                KeyCode::PageDown => {
+                    crate::tui::page_down(&mut self.essentials_state, ESSENTIAL_ROWS)
                 }
                 KeyCode::Enter | KeyCode::Char(' ') => {
                     if self.essentials_state.selected() == Some(0) {

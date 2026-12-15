@@ -2090,6 +2090,8 @@ impl Dashboard {
                         self.list_state.select_next();
                     }
                 }
+                KeyCode::PageUp => crate::tui::page_up(&mut self.list_state),
+                KeyCode::PageDown => crate::tui::page_down(&mut self.list_state, POLICY_ROWS),
                 KeyCode::Enter | KeyCode::Char(' ') => {
                     return self.activate_policy_row(db, message)
                 }
@@ -2115,6 +2117,12 @@ impl Dashboard {
                     } else {
                         self.countries_state.select_next();
                     }
+                }
+                KeyCode::PageUp => crate::tui::page_up(&mut self.countries_state),
+                KeyCode::PageDown => {
+                    // +1 for the fixed "add a country" row.
+                    let len = self.selected_countries.len() + 1;
+                    crate::tui::page_down(&mut self.countries_state, len);
                 }
                 KeyCode::Enter | KeyCode::Char(' ') => {
                     return Ok(self.activate_country_row(message));
@@ -2142,6 +2150,11 @@ impl Dashboard {
                     } else {
                         self.crawlers_state.select_next();
                     }
+                }
+                KeyCode::PageUp => crate::tui::page_up(&mut self.crawlers_state),
+                KeyCode::PageDown => {
+                    let len = self.crawlers.len();
+                    crate::tui::page_down(&mut self.crawlers_state, len);
                 }
                 // A download, which `App` owns: the key handler stays free
                 // of network I/O, as it does for `u`.
@@ -2173,6 +2186,11 @@ impl Dashboard {
                     {
                         self.protection_state.select_next();
                     }
+                }
+                KeyCode::PageUp => crate::tui::page_up(&mut self.protection_state),
+                KeyCode::PageDown => {
+                    let len = self.protection_rows().len();
+                    crate::tui::page_down(&mut self.protection_state, len);
                 }
                 KeyCode::Enter => self.open_protection_popup(),
                 // Space flips the switch where it stands. Detectors and
@@ -2599,6 +2617,8 @@ impl Dashboard {
             KeyCode::Esc => self.popup = None,
             KeyCode::Up | KeyCode::Char('k') => *cursor = cursor.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => *cursor = (*cursor + 1).min(last),
+            KeyCode::PageUp => crate::tui::page_up_cursor(cursor),
+            KeyCode::PageDown => crate::tui::page_down_cursor(cursor, last + 1),
             KeyCode::Char(' ') => {
                 if let Some(asn) = choices.get(*cursor) {
                     if !chosen.remove(asn) {
@@ -2868,6 +2888,14 @@ impl Dashboard {
             KeyCode::Down | KeyCode::Char('j') => {
                 let last = protection_options(*row).len() - 1;
                 *selected = (*selected + 1).min(last);
+                Ok(KeyOutcome::Consumed)
+            }
+            KeyCode::PageUp => {
+                crate::tui::page_up_cursor(selected);
+                Ok(KeyOutcome::Consumed)
+            }
+            KeyCode::PageDown => {
+                crate::tui::page_down_cursor(selected, protection_options(*row).len());
                 Ok(KeyOutcome::Consumed)
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
