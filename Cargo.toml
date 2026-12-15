@@ -6,7 +6,7 @@ name = "stop-bots"
 # integration tests can reach the internals, its modules are #[doc(hidden)],
 # and it can change in any release. 0.0.x while even the binary's contract is
 # still moving; from 0.1.0, a patch release breaks none of it.
-version = "0.11.1"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.89"
 authors = ["Marko Ivankovic <marko@ivankovic.me>"]
@@ -15,7 +15,6 @@ authors = ["Marko Ivankovic <marko@ivankovic.me>"]
 license = "AGPL-3.0-only"
 description = "A TUI and CLI that help you configure your server to stop bad bots without hiding behind a CDN. Works with NGINX, Apache or Traefik, and nftables or iptables."
 repository = "https://github.com/ivankovic/stop-bots"
-homepage = "https://github.com/ivankovic/stop-bots"
 readme = "README.md"
 keywords = ["nginx", "apache", "firewall", "bots", "tui"]
 categories = [

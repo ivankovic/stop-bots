@@ -111,7 +111,7 @@ CRATES="
 	font-types@0.12.5
 	fontconfig-parser@0.5.8
 	fontdb@0.24.0
-	form_urlencoded@1.2.2
+	form_urlencoded@1.2.3
 	fs_extra@1.3.0
 	futures-channel@0.3.34
 	futures-core@0.3.34
@@ -222,7 +222,7 @@ CRATES="
 	phf_macros@0.11.3
 	phf_shared@0.11.3
 	pico-args@0.5.0
-	pin-project-lite@0.2.17
+	pin-project-lite@0.2.19
 	pkg-config@0.3.34
 	png@0.18.1
 	polycool@0.4.0
@@ -234,8 +234,8 @@ CRATES="
 	predicates@3.1.4
 	proc-macro2@1.0.107
 	quick-error@2.0.1
-	quinn-proto@0.11.18
-	quinn-udp@0.5.15
+	quinn-proto@0.11.19
+	quinn-udp@0.5.16
 	quinn@0.11.12
 	quote@1.0.47
 	r-efi@5.3.0
@@ -286,7 +286,7 @@ CRATES="
 	serde@1.0.229
 	serde_core@1.0.229
 	serde_derive@1.0.229
-	serde_json@1.0.154
+	serde_json@1.0.157
 	sha2@0.10.9
 	sha2@0.11.1
 	shlex@2.0.1
@@ -356,7 +356,7 @@ CRATES="
 	unicode-vo@0.1.0
 	unicode-width@0.2.2
 	untrusted@0.9.0
-	url@2.5.8
+	url@2.5.9
 	usvg@0.48.1
 	utf8_iter@1.0.4
 	utf8parse@0.2.2

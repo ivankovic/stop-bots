@@ -528,6 +528,69 @@ const EXTRAS: &[(&str, &str, Kind)] = &[
         "Privacy Preserving Prefetch Proxy",
         Kind::Infrastructure,
     ),
+    // ---- a fifth pass, 2026-12-05 ----
+    // The same host's log through 2026-12-05, 9,234 distinct user agents
+    // since April, against all 1,931 patterns it carried. Of the 486 that
+    // matched none, did not read as a browser and first appeared after
+    // 2026-09-20, these name themselves. Feed readers and one-off
+    // "research" surveys were left out: they read `/index.xml` or the home
+    // page once, and no category describes them.
+    //
+    // Probes: PBX admin pages (`/admin/config.php`, `/vicidial/`), the
+    // Citrix logon page, `/.git/config`, CMS fingerprints
+    // (`/administrator/`, `drupal.js`), a webshell's path and OAuth
+    // discovery documents.
+    ("pbx-fleet-scan", "pbx-fleet-scan", Kind::Scanner),
+    ("IssabelCheck", "IssabelCheck", Kind::Scanner),
+    ("NetScaler-Scanner", "NetScaler-Scanner", Kind::Scanner),
+    ("CMSFingerprint", "CMSFingerprint", Kind::Scanner),
+    ("BugBountyScanner", "BugBountyScanner", Kind::Scanner),
+    ("accesson-ir-sweep", "accesson-ir-sweep", Kind::Scanner),
+    ("PolylaneScan", "PolylaneScan", Kind::Scanner),
+    // Attack-surface mappers: home page only, from many addresses. Criminal
+    // IP came from 14 for 16 requests; CGrab's version changes between
+    // visits, which is why the name is all that is kept.
+    ("Criminal IP", "CriminalIP", Kind::Scanner),
+    ("Shadowserver", "Shadowserver", Kind::Scanner),
+    ("InternetData.io", "InternetData.io", Kind::Scanner),
+    ("ipbase-scanner", "ipbase-scanner", Kind::Scanner),
+    ("presignscan", "presignscan", Kind::Scanner),
+    ("CGrab", "CGrab", Kind::Scanner),
+    // Lead, domain-intelligence and SEO crawlers. email-guesser walks
+    // `/contact`, `/contact-us` and `/about`; hexide and the nameserver
+    // checker find sites through certificate transparency; AgentTrustBot
+    // probes `/.well-known/agent-card.json` and MCP server cards for an
+    // agent directory; cloro.dev (CrolBot) sells scraped search and AI
+    // answers.
+    ("email-guesser", "email-guesser", Kind::Scanner),
+    (
+        "LaunchLensContactBot",
+        "LaunchLensContactBot",
+        Kind::Scanner,
+    ),
+    (
+        "InfinitDocContactFinder",
+        "InfinitDocContactFinder",
+        Kind::Scanner,
+    ),
+    ("TechLeadsBot", "TechLeadsBot", Kind::Scanner),
+    ("DomainMetaDataBot", "DomainMetaDataBot", Kind::Scanner),
+    ("hexide-ct-indexer", "hexide-ct-indexer", Kind::Scanner),
+    ("nameserver-checker", "nameserver-checker", Kind::Scanner),
+    // Two names, one operator, as with `FlowIQ`.
+    ("TrustedByPeople", "TrustedByPeople", Kind::Scanner),
+    ("rapblaze", "rapblaze", Kind::Scanner),
+    ("AgentTrustBot", "AgentTrustBot", Kind::Scanner),
+    ("CrolBot (cloro.dev)", "CrolBot", Kind::Scanner),
+    // Alibaba's, from its Token Foundry AI unit: 19 requests from 18
+    // addresses in one day, reading the dictionary pages.
+    ("TokenFoundryBot (Alibaba)", "TokenFoundryBot", Kind::Ai),
+    ("pretrain-web-crawler", "pretrain-web-crawler", Kind::Ai),
+    // Search engines: Ahrefs' Yep, and three small ones indexing blogs.
+    ("YepBot", "YepBot", Kind::Search),
+    ("BlogSearchBot", "BlogSearchBot", Kind::Search),
+    ("watrsearch", "watrsearch", Kind::Search),
+    ("IndieIndexBot", "IndieIndexBot", Kind::Search),
 ];
 
 /// The built-in list as `NewBot` rows.
@@ -1104,6 +1167,41 @@ mod tests {
             "goodbot.sh research business@goodbot.sh",
             "Mozilla/5.0 (compatible; TernCrawler/1.0)",
             "Chrome Privacy Preserving Prefetch Proxy",
+            // The fifth pass, 2026-12-05.
+            "pbx-fleet-scan/1.1",
+            "Mozilla/5.0 (compatible; IssabelCheck/1.0)",
+            "Mozilla/5.0 (compatible; NetScaler-Scanner/1.0)",
+            "Mozilla/5.0 (compatible; CMSFingerprint/3.0)",
+            "Mozilla/5.0 (compatible; BugBountyScanner/2.0)",
+            "accesson-ir-sweep/2.0 (authorized)",
+            "PolylaneScan/1.0 (+https://polylane.com/scan)",
+            "Mozilla/5.0 (compatible; CriminalIP/1.0; +https://security.criminalip.io/)",
+            "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; Shadowserver; \
+             +https://www.shadowserver.org",
+            "Mozilla/5.0 (compatible; InternetData.io/1.0; +https://internetdata.io/scan)",
+            "ipbase-scanner (+https://ipbase.com/scanner)",
+            "presignscan/1.0",
+            "CGrab/v8.24.1-dev-throughput",
+            "CGrab/v8.12.0",
+            "Mozilla/5.0 (compatible; email-guesser/1.0)",
+            "LaunchLensContactBot/1.0",
+            "InfinitDocContactFinder/1.0 (+https://infinitdoc.com)",
+            "Mozilla/5.0 (compatible; TechLeadsBot/1.0; +https://techleads.fyi/bot)",
+            "DomainMetaDataBot/1.0 (+https://domainmetadata.com/bot)",
+            "hexide-ct-indexer/0.9.1 (+https://hexide.com; ct@hexide.com)",
+            "nameserver-checker-http-validator/1.0",
+            "Mozilla/5.0 (compatible; TrustedByPeople.com Bot/1.0; +https://trustedbypeople.com/bot)",
+            "TrustedByPeople-check/1.0 (+https://trustedbypeople.com/how-we-check-sites)",
+            "Mozilla/5.0 (compatible; rapblaze-linkresearch/1.0; +https://rapblaze.com)",
+            "AgentTrustBot/1.0 (id=e4f2c1784ae0; +https://agenttru.st/crawler; purpose=AI agent \
+             directory; contact=admin@agenttru.st)",
+            "Mozilla/5.0 (compatible; CrolBot/0.1; +https://cloro.dev)",
+            "TokenFoundryBot/1.0 (TFBot@service.alibaba.com)",
+            "Mozilla/5.0 (compatible; pretrain-web-crawler/1.0)",
+            "Mozilla/5.0 (compatible; YepBot/1.0; +http://yep.com/yepbot/)",
+            "BlogSearchBot/2.0 (+https://blogsearch.io/bot)",
+            "Mozilla/5.0 (compatible; watrsearch/0.1; +https://search.watr.lol/about#crawler)",
+            "IndieIndexBot/0.1 (+https://indieindex.org/crawler)",
         ];
         for subject in SEEN {
             let lower = subject.to_lowercase();
