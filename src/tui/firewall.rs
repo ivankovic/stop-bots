@@ -259,6 +259,15 @@ impl Firewall {
                 self.active_state().select_next();
                 Ok(KeyOutcome::Consumed)
             }
+            KeyCode::PageUp => {
+                crate::tui::page_up(self.active_state());
+                Ok(KeyOutcome::Consumed)
+            }
+            KeyCode::PageDown => {
+                let len = self.active_len();
+                crate::tui::page_down(self.active_state(), len);
+                Ok(KeyOutcome::Consumed)
+            }
             KeyCode::Enter if self.focus == Focus::Trusted => {
                 self.activate_trusted_row(db, message)
             }
@@ -435,6 +444,17 @@ impl Firewall {
             Focus::Ssh => &mut self.ssh_state,
             Focus::UserAgents => &mut self.ua_state,
             Focus::Trusted => &mut self.trusted_state,
+        }
+    }
+
+    /// Rows in the focused panel, matching [`Self::active_state`]: the
+    /// filtered length for the two dynamic lists, plus the add row for the
+    /// trusted one.
+    fn active_len(&self) -> usize {
+        match self.focus {
+            Focus::Ssh => self.visible_ssh_rows().len(),
+            Focus::UserAgents => self.visible_ua_rows().len(),
+            Focus::Trusted => self.trusted.len() + 1,
         }
     }
 
@@ -1479,6 +1499,31 @@ mod tests {
             .handle_key(KeyEvent::from(KeyCode::BackTab), &db, &mut message)
             .unwrap();
         assert_eq!(screen.focus, Focus::Trusted);
+    }
+
+    #[test]
+    fn page_up_and_page_down_jump_twenty_rows_in_the_focused_panel() {
+        let db = Db::open_in_memory().unwrap();
+        let mut screen = Firewall {
+            ssh_rows: (0..30)
+                .map(|i| SshRow {
+                    address: format!("10.0.0.{i}"),
+                    count: i as u64,
+                    status: RowStatus::Pending,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        screen.ssh_state.select(Some(0));
+
+        press(&mut screen, &db, KeyCode::PageDown);
+        assert_eq!(screen.ssh_state.selected(), Some(crate::tui::PAGE_STEP));
+        press(&mut screen, &db, KeyCode::PageDown);
+        assert_eq!(screen.ssh_state.selected(), Some(29), "clamps at the last row");
+        press(&mut screen, &db, KeyCode::PageUp);
+        assert_eq!(screen.ssh_state.selected(), Some(9));
+        press(&mut screen, &db, KeyCode::PageUp);
+        assert_eq!(screen.ssh_state.selected(), Some(0), "clamps at the first row");
     }
 
     fn press(screen: &mut Firewall, db: &Db, code: KeyCode) -> (KeyOutcome, Option<String>) {

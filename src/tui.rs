@@ -36,7 +36,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, HighlightSpacing, List, Paragraph},
+    widgets::{Block, HighlightSpacing, List, ListState, Paragraph},
     Frame,
 };
 
@@ -195,6 +195,33 @@ pub fn panel(title: impl Into<String>, focused: bool, theme: Theme) -> Block<'st
 /// `Clear` the area first, so nothing underneath shows through.
 pub fn popup(title: impl Into<String>, theme: Theme) -> Block<'static> {
     panel(title, true, theme).style(Style::new().bg(theme.surface()))
+}
+
+/// Rows a PageUp/PageDown key jumps in a list — far more than the single
+/// row an arrow key moves, so long lists stay reachable without key-mashing.
+pub const PAGE_STEP: usize = 20;
+
+/// Moves a [`ListState`] down one page, clamped to `len` rows.
+pub fn page_down(state: &mut ListState, len: usize) {
+    let i = state.selected().unwrap_or(0);
+    state.select(Some((i + PAGE_STEP).min(len.saturating_sub(1))));
+}
+
+/// Moves a [`ListState`] up one page.
+pub fn page_up(state: &mut ListState) {
+    let i = state.selected().unwrap_or(0);
+    state.select(Some(i.saturating_sub(PAGE_STEP)));
+}
+
+/// Moves a plain popup cursor (kept in a `usize`) down one page, clamped to
+/// `len` options.
+pub fn page_down_cursor(cursor: &mut usize, len: usize) {
+    *cursor = (*cursor + PAGE_STEP).min(len.saturating_sub(1));
+}
+
+/// Moves a plain popup cursor up one page.
+pub fn page_up_cursor(cursor: &mut usize) {
+    *cursor = cursor.saturating_sub(PAGE_STEP);
 }
 
 /// A list's selection treatment. The focused list draws [`SELECTION_MARK`]
@@ -825,6 +852,29 @@ fn busy_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_keys_move_a_selection_by_a_page_and_clamp_at_both_ends() {
+        let mut state = ListState::default().with_selected(Some(0));
+        page_down(&mut state, 30);
+        assert_eq!(state.selected(), Some(PAGE_STEP));
+        page_down(&mut state, 30);
+        assert_eq!(state.selected(), Some(29), "clamps at the last row");
+        page_up(&mut state);
+        assert_eq!(state.selected(), Some(9));
+        page_up(&mut state);
+        assert_eq!(state.selected(), Some(0), "clamps at the first row");
+
+        let mut cursor = 0;
+        page_down_cursor(&mut cursor, 30);
+        assert_eq!(cursor, PAGE_STEP);
+        page_down_cursor(&mut cursor, 30);
+        assert_eq!(cursor, 29, "clamps at the last option");
+        page_up_cursor(&mut cursor);
+        assert_eq!(cursor, 9);
+        page_up_cursor(&mut cursor);
+        assert_eq!(cursor, 0, "clamps at the first option");
+    }
 
     #[test]
     fn hints_that_fit_are_all_shown() {

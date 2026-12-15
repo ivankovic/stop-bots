@@ -9,6 +9,16 @@ covered: it can change in any release. `RELEASING.md` says what counts as breaki
 
 ## [Unreleased]
 
+### Fixed
+
+- **The exposure check's own requests are left out of the log behind Docker too.** It asks
+  every site for `/.env` and the like over loopback, and the log readers recognised its
+  requests only from a loopback address. To an NGINX in a container behind a published port
+  they arrive from the Docker bridge's gateway (`172.22.0.1`), so there they were counted as
+  traffic: twenty lines per site each hour, an hourly secrets scan from inside the host to
+  anyone reading the log. A local or private source now counts, the same addresses no
+  detector ever blocks.
+
 ## [1.0.0] — 2026-12-07
 
 The compatibility promise. From this release the command line, the `--json` output, the
@@ -50,6 +60,7 @@ left them, and going back to 0.11.1 works.
   deserializing a `RawValue` from a map skipped validation, and parsing a deeply nested
   `Value` could overflow the stack. stop-bots parses into `Value` only for journal fields
   as `journalctl` writes them, which are flat, and uses no `RawValue`.
+>>>>>>> origin/main
 
 ## [0.11.1] — 2026-11-11
 

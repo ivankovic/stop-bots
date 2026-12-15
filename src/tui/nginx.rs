@@ -935,6 +935,14 @@ impl Nginx {
                 popup.selected = (popup.selected + 1).min(option_count - 1);
                 Ok(KeyOutcome::Consumed)
             }
+            KeyCode::PageUp => {
+                crate::tui::page_up_cursor(&mut popup.selected);
+                Ok(KeyOutcome::Consumed)
+            }
+            KeyCode::PageDown => {
+                crate::tui::page_down_cursor(&mut popup.selected, option_count);
+                Ok(KeyOutcome::Consumed)
+            }
             KeyCode::Enter | KeyCode::Char(' ') => {
                 let popup = self.setting_popup.take().expect("checked above");
                 self.commit_setting(db, &popup, message)?;
@@ -964,6 +972,14 @@ impl Nginx {
                 if self.settings_state.selected().unwrap_or(0) + 1 < NginxSetting::ALL.len() {
                     self.settings_state.select_next();
                 }
+                KeyOutcome::Consumed
+            }
+            KeyCode::PageUp => {
+                crate::tui::page_up(&mut self.settings_state);
+                KeyOutcome::Consumed
+            }
+            KeyCode::PageDown => {
+                crate::tui::page_down(&mut self.settings_state, NginxSetting::ALL.len());
                 KeyOutcome::Consumed
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
@@ -1003,6 +1019,15 @@ impl Nginx {
             }
             KeyCode::Down | KeyCode::Char('j') => {
                 self.list_state.select_next();
+                Ok(KeyOutcome::Consumed)
+            }
+            KeyCode::PageUp => {
+                crate::tui::page_up(&mut self.list_state);
+                Ok(KeyOutcome::Consumed)
+            }
+            KeyCode::PageDown => {
+                let len = self.sites.len();
+                crate::tui::page_down(&mut self.list_state, len);
                 Ok(KeyOutcome::Consumed)
             }
             KeyCode::Char('r') => {
