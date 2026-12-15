@@ -1,6 +1,6 @@
 pkgbase = stop-bots-bin
 	pkgdesc = A TUI and CLI that help you configure NGINX, Apache or Traefik and your firewall to stop bad bots and still allow good bots (prebuilt binary)
-	pkgver = 1.0.0
+	pkgver = 1.0.1
 	pkgrel = 1
 	url = https://github.com/ivankovic/stop-bots
 	arch = x86_64
@@ -11,11 +11,11 @@ pkgbase = stop-bots-bin
 	optdepends = traefik: to apply the generated blocking routers, instead of nginx
 	optdepends = nftables: to apply the generated firewall script
 	optdepends = iptables: alternative firewall backend
-	provides = stop-bots=1.0.0
+	provides = stop-bots=1.0.1
 	conflicts = stop-bots
-	source_x86_64 = stop-bots-1.0.0-x86_64.tar.gz::https://github.com/ivankovic/stop-bots/releases/download/v1.0.0/stop-bots-1.0.0-x86_64-unknown-linux-musl.tar.gz
-	sha256sums_x86_64 = 9c4fdebd913d52acb50281c2b1d23be70f6a3412a9a6a62b4dbd436dbfb15d7d
-	source_aarch64 = stop-bots-1.0.0-aarch64.tar.gz::https://github.com/ivankovic/stop-bots/releases/download/v1.0.0/stop-bots-1.0.0-aarch64-unknown-linux-musl.tar.gz
-	sha256sums_aarch64 = 8d94e093e87101caec42bce4c67833f68b3e98872cf676647be4db55cd257263
+	source_x86_64 = stop-bots-1.0.1-x86_64.tar.gz::https://github.com/ivankovic/stop-bots/releases/download/v1.0.1/stop-bots-1.0.1-x86_64-unknown-linux-musl.tar.gz
+	sha256sums_x86_64 = 4001e0da06ed25f4f6db6be918f8c509e8fcd800361c575fc485008c3fa27c38
+	source_aarch64 = stop-bots-1.0.1-aarch64.tar.gz::https://github.com/ivankovic/stop-bots/releases/download/v1.0.1/stop-bots-1.0.1-aarch64-unknown-linux-musl.tar.gz
+	sha256sums_aarch64 = 220be19690490fe9e7696444611f1b4e4595c6462ad9abc180bc194938ceea74
 
 pkgname = stop-bots-bin
