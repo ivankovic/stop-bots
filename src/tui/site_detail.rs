@@ -940,9 +940,7 @@ impl SiteDetail {
                     }
                 }
                 KeyCode::PageUp => crate::tui::page_up(&mut self.options_state),
-                KeyCode::PageDown => {
-                    crate::tui::page_down(&mut self.options_state, OPTION_ROWS)
-                }
+                KeyCode::PageDown => crate::tui::page_down(&mut self.options_state, OPTION_ROWS),
                 KeyCode::Enter if self.options_state.selected() == Some(MODSEC_ROW) => {
                     self.open_findings();
                 }

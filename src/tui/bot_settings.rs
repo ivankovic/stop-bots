@@ -833,7 +833,11 @@ mod tests {
         screen
             .handle_key(KeyEvent::from(KeyCode::PageDown), &db, &mut message)
             .unwrap();
-        assert_eq!(screen.sources_state.selected(), Some(24), "clamps at the last");
+        assert_eq!(
+            screen.sources_state.selected(),
+            Some(24),
+            "clamps at the last"
+        );
         screen
             .handle_key(KeyEvent::from(KeyCode::PageUp), &db, &mut message)
             .unwrap();
