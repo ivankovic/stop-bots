@@ -7,7 +7,7 @@ with a warning, until then. Before that, `0.0.x` releases could break anything a
 minors could break what the previous minor wrote. The Rust library in `src/lib.rs` is not a supported API and is not
 covered: it can change in any release. `RELEASING.md` says what counts as breaking.
 
-## [Unreleased]
+## [1.0.1] — 2026-12-15
 
 ### Added
 
@@ -3151,7 +3151,8 @@ installable, starting with the blocking the crate was built for.
   now one shared client (60s total, 10s connect, 5 redirects) and a 32MB cap
   enforced against both the declared length and the bytes actually arriving.
 
-[Unreleased]: https://github.com/ivankovic/stop-bots/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/ivankovic/stop-bots/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/ivankovic/stop-bots/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/ivankovic/stop-bots/compare/v0.11.1...v1.0.0
 [0.11.1]: https://github.com/ivankovic/stop-bots/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/ivankovic/stop-bots/compare/v0.10.0...v0.11.0
