@@ -321,7 +321,10 @@ pub fn apply(db: &Db, prefix: &Path, reload: bool) -> Result<Option<Written>> {
 }
 
 fn run_reload(command: &[&str]) -> std::result::Result<(), String> {
-    let output = std::process::Command::new(command[0])
+    // The command is fixed (see [`Target::reload_command`]), but its
+    // program is still resolved rather than run bare, so root does not
+    // let the inherited PATH choose what `systemctl` means.
+    let output = std::process::Command::new(crate::host::program(command[0]))
         .args(&command[1..])
         .output()
         .map_err(|err| format!("could not run {}: {err}", command[0]))?;

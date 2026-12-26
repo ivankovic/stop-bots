@@ -2708,8 +2708,9 @@ pub fn root(host: &crate::hostconf::HostConf, flag: Option<&Path>) -> PathBuf {
 /// exactly single and double quotes and nothing else.
 ///
 /// Keeping the shell out of it is the security-relevant half. This command
-/// runs as root; `sh -c` would turn a settings row into arbitrary code, and
-/// the settings table is reachable from the web UI.
+/// runs as root; `sh -c` would turn a settings row into arbitrary code. The
+/// settings table lives in a database only root can write, but `--db` can
+/// point at one somebody else prepared, so a row is never shell either way.
 pub fn split_command(input: &str) -> Result<Vec<String>> {
     let mut argv = Vec::new();
     let mut current = String::new();

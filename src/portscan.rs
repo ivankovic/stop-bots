@@ -59,7 +59,7 @@ use crate::sshlog::{Located, SshSource};
 use anyhow::{bail, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// The trap ports when the operator has not chosen any: ports scanners
 /// try on every address and a Linux web host does not serve. Fifteen,
@@ -365,8 +365,9 @@ pub fn kernel_log_is_readable(source: &KernelSource) -> bool {
     match locate(source) {
         Located::File(path) => std::fs::File::open(path).is_ok(),
         Located::Journal => {
+            let program = crate::host::program("journalctl");
             let query = crate::logread::JournalQuery {
-                program: Path::new("journalctl"),
+                program: &program,
                 units: &[],
                 matches: JOURNAL_MATCHES,
                 after_cursor: None,

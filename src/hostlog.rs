@@ -290,7 +290,7 @@ impl Sources {
                 .iter()
                 .map(PathBuf::from)
                 .collect(),
-            journalctl: PathBuf::from("journalctl"),
+            journalctl: crate::host::program("journalctl"),
         }
     }
 

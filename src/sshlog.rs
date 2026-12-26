@@ -30,7 +30,7 @@ use crate::ipranges::is_local_or_private;
 use crate::protection::Detector;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Log file paths covering the two dominant Linux SSH log layouts,
 /// tried in order: Debian/Ubuntu write to `auth.log`, RHEL/CentOS/Fedora
@@ -151,8 +151,9 @@ impl SshSource {
         match self.locate() {
             Located::File(path) => std::fs::File::open(path).is_ok(),
             Located::Journal => {
+                let program = crate::host::program("journalctl");
                 let query = crate::logread::JournalQuery {
-                    program: Path::new("journalctl"),
+                    program: &program,
                     units: JOURNAL_UNITS,
                     matches: &[],
                     after_cursor: None,

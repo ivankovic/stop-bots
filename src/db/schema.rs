@@ -48,7 +48,14 @@ use super::{keys, Category, GeoMode, Policy};
 /// Always equal to `MIGRATIONS.len()`; a test holds the two together, so
 /// adding a migration without bumping this (or the reverse) fails the
 /// build's tests rather than a user's upgrade.
-pub const CURRENT_VERSION: u32 = 10;
+pub const CURRENT_VERSION: u32 = 11;
+
+/// The schema version that dropped the web console's tables
+/// ([`v11_drop_web_console`]). A database older than this ran the purge,
+/// and gets the VACUUM that reclaims the pages it freed; see [`migrate`].
+/// Stays put when later versions are added: it names the purge, not the
+/// newest version.
+const PURGE_VERSION: u32 = 11;
 
 /// The generation of defaults this binary creates a database with.
 ///
@@ -159,6 +166,10 @@ pub const MIGRATIONS: &[Migration] = &[
         summary: "site_waf and modsecurity_exclusions, each site's web application firewall",
         apply: v10_site_waf,
     },
+    Migration {
+        summary: "the web console's leftovers dropped: console_logins, remembered_browsers, web:* settings",
+        apply: v11_drop_web_console,
+    },
 ];
 
 /// Where the copy of a database at `version` is kept before it is
@@ -194,11 +205,15 @@ pub(super) fn migrate(conn: &Connection, path: Option<&Path>) -> Result<()> {
     // the same old database at once (the console and a `batch` from cron)
     // take turns rather than both migrating it.
     conn.execute_batch("BEGIN IMMEDIATE")?;
+    // Whether the run includes the web-console purge, whose dropped tables
+    // leave their pages on the freelist — reclaimed after the commit.
+    let mut purged = false;
     let result = (|| -> Result<()> {
         // Read again under the lock: whoever held it before us may have
         // migrated already, and a step must never run twice.
         let from = user_version(conn)?;
         refuse_if_newer(from, path)?;
+        purged = from < PURGE_VERSION;
         for (index, step) in MIGRATIONS.iter().enumerate().skip(from as usize) {
             (step.apply)(conn).with_context(|| {
                 format!(
@@ -223,6 +238,18 @@ pub(super) fn migrate(conn: &Connection, path: Option<&Path>) -> Result<()> {
     match result {
         Ok(()) => {
             conn.execute_batch("COMMIT")?;
+            // The purge dropped the web console's tables, and a dropped
+            // table's pages go to the freelist, where they would show as
+            // "reclaimable" space in every status report — on a fresh
+            // database, pages allocated and freed in the same breath, and
+            // below the proportion maintenance compacts at, so never
+            // reclaimed at all. Take back what the purge freed, once, as
+            // part of the upgrade. Best-effort: the migration has
+            // committed, and a database that cannot be vacuumed is still
+            // a valid one.
+            if purged {
+                let _ = conn.execute_batch("VACUUM");
+            }
             Ok(())
         }
         Err(err) => {
@@ -278,8 +305,9 @@ fn has_tables(conn: &Connection) -> Result<bool> {
 /// even with another process writing, and it includes anything still in a
 /// `-wal` file, which copying the main file alone would miss. The copy is
 /// created 0600 before SQLite writes into it (`VACUUM INTO` accepts an
-/// empty file), because it holds everything the database does, the
-/// console's password hash included.
+/// empty file), because it holds everything the database does — including,
+/// in a copy taken before the upgrade that purges them, the web console's
+/// password hash and login history.
 ///
 /// An existing copy is never overwritten. It is older than this one and
 /// may be the only copy of that state; the new one gets `.1`, `.2`, ...
@@ -996,6 +1024,24 @@ fn v10_site_waf(conn: &Connection) -> rusqlite::Result<()> {
              created_at INTEGER NOT NULL,
              PRIMARY KEY (site_id, rule_id, path)
          );",
+    )
+}
+
+/// Version 11: the web console's leftovers are dropped.
+///
+/// The console was removed in 0.2.0, but what it wrote stayed in every
+/// database: `console_logins` (the addresses it was logged in from) and
+/// `remembered_browsers` (login-throttle exemption token hashes), created
+/// by versions 5 and 6, and the settings it kept under `web:`, among them
+/// the operator's password hash. Nothing reads any of it any more, and it
+/// holds what an attacker would want — the operator's addresses and a
+/// password hash — so the upgrade removes it. The copy [`migrate`] takes
+/// first keeps it, as every pre-upgrade copy does.
+fn v11_drop_web_console(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "DROP TABLE IF EXISTS console_logins;
+         DROP TABLE IF EXISTS remembered_browsers;
+         DELETE FROM settings WHERE key LIKE 'web:%';",
     )
 }
 
@@ -1968,19 +2014,31 @@ mod tests {
         assert!(db.list_hosting_asns().unwrap().is_empty());
     }
 
-    /// A version-5 database keeps its settings, including ones no release
-    /// reads any more (the web console's password hash, here), through the
-    /// upgrade to the current version.
+    /// A version-10 database (1.0.1's) keeps its settings and rules through
+    /// the upgrade, and loses what the web console left in it: its two
+    /// tables and the settings under `web:`, which nothing reads any more.
+    /// A setting nothing knows still survives — only the console's own
+    /// prefix is purged.
     #[test]
-    fn a_version_5_database_keeps_its_settings_through_the_upgrade() {
+    fn a_version_10_database_keeps_its_data_and_loses_the_console_leftovers() {
         let conn = Connection::open_in_memory().unwrap();
-        for step in &MIGRATIONS[..5] {
+        for step in &MIGRATIONS[..10] {
             (step.apply)(&conn).unwrap();
         }
-        conn.pragma_update(None, "user_version", 5).unwrap();
+        conn.pragma_update(None, "user_version", 10).unwrap();
+        conn.execute_batch(
+            "INSERT INTO settings (key, value) VALUES ('web:password_hash', '$argon2id$stored');
+             INSERT INTO settings (key, value) VALUES ('future:setting', 'kept');
+             INSERT INTO console_logins (address, last_login) VALUES ('198.51.100.9', 5);
+             INSERT INTO remembered_browsers (token_hash, created_at, last_used_at)
+                 VALUES ('tokenhash', 5, 5);
+             INSERT INTO firewall_rules (address, action, enabled, created_at, source)
+                 VALUES ('203.0.113.7', 'block', 1, 5, 'cli');",
+        )
+        .unwrap();
         conn.execute(
-            "INSERT INTO settings (key, value) VALUES (?1, '$argon2id$stored')",
-            params!["web:password_hash"],
+            "INSERT INTO settings (key, value) VALUES (?1, 'true')",
+            params![keys::AUTO_APPLY],
         )
         .unwrap();
 
@@ -1988,9 +2046,27 @@ mod tests {
 
         let db = Db { conn };
         assert_eq!(version_of(&db), CURRENT_VERSION);
+        let tables: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'
+                 AND name IN ('console_logins', 'remembered_browsers')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0, "the console's tables are still there");
+        assert_eq!(db.get_text_setting("web:password_hash").unwrap(), None);
         assert_eq!(
-            db.get_text_setting("web:password_hash").unwrap().as_deref(),
-            Some("$argon2id$stored")
+            db.get_text_setting(keys::AUTO_APPLY).unwrap().as_deref(),
+            Some("true"),
+            "a setting of the current release was lost"
         );
+        assert_eq!(
+            db.get_text_setting("future:setting").unwrap().as_deref(),
+            Some("kept"),
+            "a setting nothing knows was purged with the console's"
+        );
+        assert_eq!(db.list_firewall_rules().unwrap().len(), 1);
     }
 }

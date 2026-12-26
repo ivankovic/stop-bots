@@ -56,13 +56,56 @@ pub fn override_name(name: &str) {
 const SBIN_DIRS: [&str; 3] = ["/usr/sbin", "/sbin", "/usr/local/sbin"];
 
 /// The path to run for the system program `name`: the first executable
-/// `name` on `PATH`, then in [`SBIN_DIRS`], else `name` itself so the
-/// spawn fails with the error it always did.
+/// `name` on `PATH`, then in [`SBIN_DIRS`], else — for anyone but root —
+/// `name` itself, so the spawn fails with the error it always did.
 ///
 /// `PATH` first, so a fake `nft` a test puts there, or an operator's own
 /// wrapper, still wins — the fallback only ever adds places to look.
+/// Directories someone other than root can write are skipped when this
+/// process is root ([`replaceable_under_root`]), and root is not handed a
+/// bare name either: a bare name would make the spawn search the inherited
+/// `PATH` all over again, writable directories included — exactly what the
+/// skip exists to prevent. Root gets a candidate already checked and found
+/// not to be an executable instead, so the spawn still fails rather than
+/// runs something; see [`program_in`].
 pub fn program(name: &str) -> PathBuf {
-    find_program(name, std::env::var_os("PATH").as_deref(), &SBIN_DIRS)
+    program_in(
+        name,
+        std::env::var_os("PATH").as_deref(),
+        &SBIN_DIRS,
+        process_euid(),
+    )
+}
+
+/// [`program`], with the search path, the fallback directories and the
+/// euid given, so the root cases can be tested by anyone.
+fn program_in(name: &str, path: Option<&OsStr>, fallbacks: &[&str], euid: u32) -> PathBuf {
+    let found = find_program(name, path, fallbacks, euid);
+    if euid == 0 && !name.contains('/') && found == Path::new(name) {
+        // Root, and no safe directory has the program. The bare name is
+        // kept only when every directory on the inherited `PATH` is one
+        // root may run from: the spawn would search the same directories
+        // find_program just searched and fail as it always did, with the
+        // name in the error. A writable directory among them means the
+        // search would reach further than the skip allows, so a candidate
+        // find_program already checked — and found not to be an
+        // executable — stands in instead.
+        let all_safe = path
+            .map(|p| std::env::split_paths(p).all(|dir| !replaceable_under_euid(&dir, euid)))
+            .unwrap_or(true);
+        if !all_safe {
+            if let Some(dir) = fallbacks.first() {
+                return Path::new(dir).join(name);
+            }
+        }
+    }
+    found
+}
+
+/// The process's own effective uid.
+fn process_euid() -> u32 {
+    // SAFETY: no preconditions; reads the process's own credentials.
+    unsafe { libc::geteuid() }
 }
 
 /// Whether the system program `name` is on this host: an executable
@@ -75,24 +118,50 @@ pub fn is_installed(name: &str) -> bool {
 /// [`is_installed`], with the search path given.
 pub fn is_installed_in(name: &str, path: Option<&OsStr>, fallbacks: &[&str]) -> bool {
     // The bare name is what comes back when nothing was found.
-    find_program(name, path, fallbacks) != Path::new(name)
+    find_program(name, path, fallbacks, process_euid()) != Path::new(name)
 }
 
 /// Where `name` is, on `PATH` or in [`SBIN_DIRS`], or `None` when it is
 /// not installed.
 pub fn which(name: &str) -> Option<PathBuf> {
-    let found = find_program(name, std::env::var_os("PATH").as_deref(), &SBIN_DIRS);
+    let found = find_program(
+        name,
+        std::env::var_os("PATH").as_deref(),
+        &SBIN_DIRS,
+        process_euid(),
+    );
     (found != Path::new(name)).then_some(found)
 }
 
 /// `PATH` for a child that itself runs system programs by name — the
 /// iptables script, whose every line is `iptables ...` — with whichever
 /// of [`SBIN_DIRS`] it lacks appended.
+///
+/// As root the inherited directories are held to the same rule [`program`]
+/// holds them to ([`replaceable_under_root`]): a child of root looking a
+/// program up by name must not find one in a directory someone else can
+/// write. Anyone else keeps their `PATH` whole, it being theirs to shape.
 pub fn path_with_sbin() -> OsString {
-    extend_path(std::env::var_os("PATH").as_deref(), &SBIN_DIRS)
+    path_with_sbin_in(std::env::var_os("PATH").as_deref(), process_euid())
 }
 
-fn find_program(name: &str, path: Option<&OsStr>, fallbacks: &[&str]) -> PathBuf {
+/// [`path_with_sbin`], with the path and the euid given, so the root cases
+/// can be tested by anyone.
+fn path_with_sbin_in(path: Option<&OsStr>, euid: u32) -> OsString {
+    let kept: Vec<PathBuf> = path
+        .map(|p| std::env::split_paths(p).collect::<Vec<PathBuf>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|dir| !replaceable_under_euid(dir, euid))
+        .collect();
+    // `extend_path` reads a `Some` holding an empty path as one empty
+    // directory — the current directory — which a child of root must never
+    // search; nothing kept means nothing inherited.
+    let kept = (!kept.is_empty()).then(|| std::env::join_paths(kept).unwrap_or_default());
+    extend_path(kept.as_deref(), &SBIN_DIRS)
+}
+
+fn find_program(name: &str, path: Option<&OsStr>, fallbacks: &[&str], euid: u32) -> PathBuf {
     if name.contains('/') {
         return PathBuf::from(name);
     }
@@ -101,7 +170,7 @@ fn find_program(name: &str, path: Option<&OsStr>, fallbacks: &[&str]) -> PathBuf
         // Root runs what this finds. A directory on `PATH` that someone
         // else can write (`.`, a user's `~/bin` kept by `sudo -E`) is
         // theirs to put an `nft` in, so root does not look there.
-        .filter(|dir| !replaceable_under_root(dir))
+        .filter(|dir| !replaceable_under_euid(dir, euid))
         .chain(fallbacks.iter().map(PathBuf::from))
         .map(|dir| dir.join(name))
         .find(|candidate| is_executable(candidate))
@@ -117,9 +186,14 @@ fn find_program(name: &str, path: Option<&OsStr>, fallbacks: &[&str]) -> PathBuf
 /// What does not exist yet is judged by the directories that do. The
 /// rule for each is [`crate::firewall::unsafe_directory`].
 pub fn replaceable_under_root(path: &Path) -> bool {
+    replaceable_under_euid(path, process_euid())
+}
+
+/// [`replaceable_under_root`], with the euid given, so the root cases can
+/// be tested by anyone.
+fn replaceable_under_euid(path: &Path, euid: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
-    // SAFETY: no preconditions; reads the process's own credentials.
-    if unsafe { libc::geteuid() } != 0 {
+    if euid != 0 {
         return false;
     }
     if !path.is_absolute() {
@@ -186,6 +260,10 @@ fn extend_path(path: Option<&OsStr>, extra: &[&str]) -> OsString {
 mod tests {
     use super::*;
 
+    /// An euid that is not root: no directory is filtered for anyone but
+    /// root, which is what the pre-existing tests assume.
+    const NOT_ROOT: u32 = 1000;
+
     fn executable(dir: &Path, name: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
@@ -202,7 +280,12 @@ mod tests {
         let nft = executable(sbin.path(), "nft");
         let sbin_dir = sbin.path().to_str().unwrap();
 
-        let found = find_program("nft", Some(path_dir.path().as_os_str()), &[sbin_dir]);
+        let found = find_program(
+            "nft",
+            Some(path_dir.path().as_os_str()),
+            &[sbin_dir],
+            NOT_ROOT,
+        );
 
         assert_eq!(found, nft);
     }
@@ -216,7 +299,12 @@ mod tests {
         executable(sbin.path(), "nft");
         let sbin_dir = sbin.path().to_str().unwrap();
 
-        let found = find_program("nft", Some(path_dir.path().as_os_str()), &[sbin_dir]);
+        let found = find_program(
+            "nft",
+            Some(path_dir.path().as_os_str()),
+            &[sbin_dir],
+            NOT_ROOT,
+        );
 
         assert_eq!(found, fake);
     }
@@ -227,7 +315,10 @@ mod tests {
         std::fs::write(sbin.path().join("nft"), "").unwrap();
         let sbin_dir = sbin.path().to_str().unwrap();
 
-        assert_eq!(find_program("nft", None, &[sbin_dir]), PathBuf::from("nft"));
+        assert_eq!(
+            find_program("nft", None, &[sbin_dir], NOT_ROOT),
+            PathBuf::from("nft")
+        );
     }
 
     /// Installed means found and executable, on `PATH` or in a fallback.
@@ -246,15 +337,87 @@ mod tests {
         assert!(!is_installed_in("no-such-tool", path, &[]));
     }
 
-    /// Found nowhere: the bare name, so spawning it fails exactly as it
-    /// always has, with the name in the error.
+    /// Found nowhere: the bare name, the sentinel `is_installed` and
+    /// `which` compare against. [`program_in`] puts root's guard on top of
+    /// it.
     #[test]
     fn a_program_found_nowhere_is_left_as_its_bare_name() {
         let empty = tempfile::tempdir().unwrap();
         let dir = empty.path().to_str().unwrap();
 
         assert_eq!(
-            find_program("no-such-tool", Some(empty.path().as_os_str()), &[dir]),
+            find_program(
+                "no-such-tool",
+                Some(empty.path().as_os_str()),
+                &[dir],
+                NOT_ROOT
+            ),
+            PathBuf::from("no-such-tool")
+        );
+    }
+
+    /// Root is not handed a bare name while a writable directory is on the
+    /// PATH: the spawn would search it all over again. A candidate already
+    /// checked and found not to be an executable stands in, so the spawn
+    /// still fails instead of running what the directory holds. The
+    /// directory is made world-writable so it is replaceable under root
+    /// whoever runs the test.
+    #[test]
+    fn root_is_not_handed_a_bare_name_while_a_writable_directory_is_on_the_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let writable = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(writable.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        let fake = executable(writable.path(), "nft");
+        let sbin = tempfile::tempdir().unwrap();
+        let sbin_dir = sbin.path().to_str().unwrap();
+
+        let found = program_in("nft", Some(writable.path().as_os_str()), &[sbin_dir], 0);
+
+        assert_eq!(found, sbin.path().join("nft"));
+        assert!(!found.exists(), "the standby must not run: {found:?}");
+        assert_ne!(
+            found, fake,
+            "root would run what the writable directory holds"
+        );
+        assert_ne!(
+            found,
+            PathBuf::from("nft"),
+            "a bare name would search the PATH again"
+        );
+    }
+
+    /// Root keeps the bare name when every directory on the PATH is one it
+    /// may run from: the spawn would search the same directories
+    /// find_program searched and fail as it always did, with the name in
+    /// the error. `/usr/bin` is root's own on any host this runs on.
+    #[test]
+    fn root_keeps_the_bare_name_when_the_whole_path_is_safe() {
+        assert_eq!(
+            program_in(
+                "stop-bots-test-no-such-tool",
+                Some(OsStr::new("/usr/bin")),
+                &["/usr/sbin"],
+                0
+            ),
+            PathBuf::from("stop-bots-test-no-such-tool")
+        );
+    }
+
+    /// Anyone but root keeps the bare name when the program is nowhere:
+    /// the PATH is theirs to shape, and the spawn fails with the name in
+    /// the error, as it always did.
+    #[test]
+    fn a_user_is_still_handed_the_bare_name() {
+        let empty = tempfile::tempdir().unwrap();
+        let dir = empty.path().to_str().unwrap();
+
+        assert_eq!(
+            program_in(
+                "no-such-tool",
+                Some(empty.path().as_os_str()),
+                &[dir],
+                NOT_ROOT
+            ),
             PathBuf::from("no-such-tool")
         );
     }
@@ -266,6 +429,37 @@ mod tests {
         assert_eq!(
             extended,
             OsString::from("/usr/bin:/usr/sbin:/bin:/sbin:/usr/local/sbin")
+        );
+    }
+
+    /// A child of root gets no directory someone else can write, even when
+    /// the inherited PATH has one; anyone else keeps theirs whole. The
+    /// directory is made world-writable so it is replaceable under root
+    /// whoever runs the test.
+    #[test]
+    fn the_child_path_drops_writable_directories_only_for_root() {
+        use std::os::unix::fs::PermissionsExt;
+        let writable = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(writable.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        let path = Some(writable.path().as_os_str());
+        let dir = writable.path().to_str().unwrap();
+
+        let for_root = path_with_sbin_in(path, 0).to_string_lossy().into_owned();
+        assert!(
+            !for_root.contains(dir),
+            "root's child would search {dir}: {for_root}"
+        );
+        assert!(
+            for_root.contains("/usr/sbin"),
+            "the sbin dirs are still appended: {for_root}"
+        );
+
+        let for_user = path_with_sbin_in(path, NOT_ROOT)
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            for_user.contains(dir),
+            "a user's PATH is kept whole: {for_user}"
         );
     }
 }

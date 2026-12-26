@@ -369,7 +369,9 @@ pub const IPTABLES_EGRESS_CHAIN: &str = "STOP-BOTS-EGRESS";
 pub const IPTABLES_OUT_CHAIN: &str = "STOP-BOTS-OUT";
 
 fn run_program(program: &str, args: &[&str]) -> Result<()> {
-    let output = std::process::Command::new(program)
+    // Resolved rather than run bare, so root does not let the inherited
+    // PATH choose what `nft` or `iptables` means ([`crate::host::program`]).
+    let output = std::process::Command::new(crate::host::program(program))
         .args(args)
         .output()
         .with_context(|| format!("could not run {program}"))?;
@@ -384,9 +386,10 @@ fn run_program(program: &str, args: &[&str]) -> Result<()> {
     }
 }
 
-/// Whether `program args` succeeds, for an iptables `-C`.
+/// Whether `program args` succeeds, for an iptables `-C`. The program is
+/// resolved as in [`run_program`].
 fn succeeds(program: &str, args: &[&str]) -> bool {
-    std::process::Command::new(program)
+    std::process::Command::new(crate::host::program(program))
         .args(args)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

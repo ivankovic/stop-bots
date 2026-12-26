@@ -127,7 +127,7 @@ impl Layout {
             db_path: prefix.join("var/lib/stop-bots/db.sqlite3"),
             binary,
             systemd_marker: prefix.join("run/systemd/system"),
-            systemctl: PathBuf::from("systemctl"),
+            systemctl: crate::host::program("systemctl"),
             // Derived, not a parameter: `main.rs` builds every layout with
             // `under`, so a flag a caller had to remember to set would have
             // been `false` on the one path that matters.
