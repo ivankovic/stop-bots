@@ -233,7 +233,7 @@ pub fn record(db: &Db, outcomes: &[(Source, Result<String, String>)], by: &str) 
 /// One "update everything" in progress: the sources still to fetch, what
 /// the finished ones came to, and the lease it holds. `u` in the TUI, the
 /// TUI's weekly job and `tick`'s all drive this one (through
-/// [`crate::cron`]): [`Run::next_source`], [`fetch`] it, [`Run::stored`],
+/// [`crate::cron`]): [`Run::next_source`], [`fetch`] it, [`Run::store_fetched`],
 /// and [`Run::end`] once none is left.
 ///
 /// One source at a time, deliberately. The whole plan is eight or more
@@ -299,9 +299,9 @@ impl Run {
         self.remaining.pop_front()
     }
 
-    /// Stores what fetching `source` got, if it got anything, and renews
-    /// the lease.
-    pub fn stored(
+    /// Stores what fetching `source` got, if it got anything, records the
+    /// outcome, and renews the lease.
+    pub fn store_fetched(
         &mut self,
         db: &Db,
         source: Source,
@@ -504,7 +504,7 @@ mod tests {
 
         let mut tried = 0;
         while let Some(source) = run.next_source() {
-            run.stored(&db, source, Err("offline".to_string()), T)
+            run.store_fetched(&db, source, Err("offline".to_string()), T)
                 .unwrap();
             tried += 1;
         }

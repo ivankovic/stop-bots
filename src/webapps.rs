@@ -215,7 +215,7 @@ pub const APPS: [WebApp; 16] = [
 ];
 
 /// Every conditional path, once each, in the order of [`APPS`]: the
-/// index [`Verdicts`] is kept by.
+/// paths [`Verdicts`] stores a verdict for.
 pub fn conditional_paths() -> &'static [&'static str] {
     static PATHS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
         let mut paths: Vec<&'static str> = Vec::new();
@@ -268,15 +268,21 @@ impl Verdict {
     }
 }
 
-/// A verdict for each of [`conditional_paths`], in that order. Empty is
-/// "nothing known", in which nothing is a probe.
+/// A verdict for each of [`conditional_paths`], stored as `(path, verdict)`
+/// pairs so each element's meaning is explicit rather than positional.
+/// Empty is "nothing known", in which nothing is a probe.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Verdicts(Vec<Verdict>);
+pub struct Verdicts(Vec<(&'static str, Verdict)>);
 
 impl Verdicts {
     /// Every path a probe: where a site's inspection starts.
     fn all_probes() -> Verdicts {
-        Verdicts(vec![Verdict::Probe; conditional_paths().len()])
+        Verdicts(
+            conditional_paths()
+                .iter()
+                .map(|path| (*path, Verdict::Probe))
+                .collect(),
+        )
     }
 
     /// Every path in doubt, for `why`.
@@ -286,20 +292,25 @@ impl Verdicts {
         verdicts
     }
 
+    /// Whether nothing is known yet — see the struct docs.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn get(&self, path: &str) -> Option<&Verdict> {
-        let index = conditional_paths().iter().position(|p| *p == path)?;
-        self.0.get(index)
+        self.0
+            .iter()
+            .find(|(p, _)| *p == path)
+            .map(|(_, verdict)| verdict)
     }
 
     /// Records `verdict` for `path`, unless what is there already wins.
     fn set(&mut self, path: &str, verdict: Verdict) {
-        let Some(index) = conditional_paths().iter().position(|p| *p == path) else {
+        let Some((_, slot)) = self.0.iter_mut().find(|(p, _)| *p == path) else {
             return;
         };
-        if let Some(slot) = self.0.get_mut(index) {
-            if verdict.rank() > slot.rank() {
-                *slot = verdict;
-            }
+        if verdict.rank() > slot.rank() {
+            *slot = verdict;
         }
     }
 
@@ -319,10 +330,10 @@ impl Verdicts {
     /// with `whose` (a site's name) when given. Combining with an empty
     /// set changes nothing.
     fn combine(&mut self, other: &Verdicts, whose: Option<&str>) {
-        if self.0.is_empty() {
+        if self.is_empty() {
             *self = Verdicts::all_probes();
         }
-        for (path, verdict) in conditional_paths().iter().copied().zip(&other.0) {
+        for (path, verdict) in &other.0 {
             let verdict = match (verdict, whose) {
                 (Verdict::Served(why), Some(site)) => Verdict::Served(format!("{site}: {why}")),
                 (Verdict::Unknown(why), Some(site)) => Verdict::Unknown(format!("{site}: {why}")),
@@ -334,7 +345,7 @@ impl Verdicts {
 
     /// Each conditional path with its verdict.
     pub fn iter(&self) -> impl Iterator<Item = (&'static str, &Verdict)> {
-        conditional_paths().iter().copied().zip(&self.0)
+        self.0.iter().map(|(path, verdict)| (*path, verdict))
     }
 }
 
@@ -579,7 +590,7 @@ impl AppProbes {
         hosts: impl IntoIterator<Item = &'a str>,
         path: &str,
     ) -> Option<&'static str> {
-        if self.host.0.is_empty() && self.sites.is_empty() {
+        if self.host.is_empty() && self.sites.is_empty() {
             return None;
         }
         // Every line of the log comes through here: a substring test

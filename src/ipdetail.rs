@@ -147,8 +147,11 @@ impl IpDetail {
     }
 
     /// The shape for an address no feed can speak to. Still carries the
-    /// block status and the usernames: both come from the caller and are
-    /// exactly as true for a private address as a public one.
+    /// block status, which comes from the caller and is exactly as true
+    /// for a private address as a public one. The failed-login usernames
+    /// are deliberately not carried: this shape takes none, so a private
+    /// or malformed address reports none even when the caller passed
+    /// some to [`Self::load`].
     fn without_lookups(address: &str, kind: AddressKind, status: RowStatus) -> Self {
         Self {
             address: address.to_string(),

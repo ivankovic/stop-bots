@@ -17,10 +17,12 @@
 
 //! The per-site detail view, opened from NGINX (`Enter` on a site
 //! row) — a scoped-down mirror of Bot settings' shape (see that file), just
-//! editing one site's overrides instead of the global defaults. Two panels:
-//! "Category overrides" (top, 3 rows, mirrors the Dashboard's category
-//! list) and "Bot overrides" (bottom, a search box exactly like Bot
-//! settings' Bot details panel). Both popups have a third state Bot
+//! editing one site's overrides instead of the global defaults. Four
+//! stacked areas: the site's categories (top, 3 rows, mirrors the
+//! Dashboard's category list), its request rules (every rule, then the
+//! exploit-rules and ModSecurity rows), its path exemptions, and "Bot
+//! overrides" (bottom, a search box exactly like Bot settings' Bot
+//! details panel). Both popups have a third state Bot
 //! settings' don't need at the global level: "no override at all", since
 //! here that's a real, meaningfully different choice from "explicitly
 //! Allowed"/"explicitly Blocked".
@@ -122,10 +124,11 @@ enum Focus {
     /// country list. Reached by `Down` past the last category, left by
     /// `Up` above its first row — the same no-dedicated-focus-key flow.
     Exemptions,
-    /// The per-site NGINX options list — currently one row, the HTTP/1.x
-    /// rejection toggle. Its own panel rather than a row in the
-    /// categories list above: a category is Allowed/Blocked for *bots*,
-    /// and this is a protocol-level rule that applies to every client.
+    /// The per-site request-rules list: every [`RequestRule`], then the
+    /// exploit-rules row, then ModSecurity (see [`OPTION_ROWS`]). Its own
+    /// panel rather than rows in the categories list above: a category is
+    /// Allowed/Blocked for *bots*, and these are protocol-level rules that
+    /// apply to every client.
     Options,
     Search,
 }
@@ -134,7 +137,12 @@ enum Focus {
 #[derive(Debug, Clone)]
 enum PopupTarget {
     Category(Category),
-    Bot(i64, String),
+    /// One bot's override: `bot_id` is its database id, `slug` the name
+    /// shown in the popup's title and status message.
+    Bot {
+        bot_id: i64,
+        slug: String,
+    },
     /// Text entry for a new exempt path. Carries the partially-typed
     /// value and the last validation error, same shape as the Dashboard's
     /// add-country popup.
@@ -786,7 +794,7 @@ impl SiteDetail {
             PopupTarget::Category(category) => {
                 format!("{} on {}", category_label(*category), self.site.server_name)
             }
-            PopupTarget::Bot(_, slug) => format!("{slug} on {}", self.site.server_name),
+            PopupTarget::Bot { slug, .. } => format!("{slug} on {}", self.site.server_name),
             PopupTarget::AddExemption { .. } => {
                 format!("Exempt a path on {}", self.site.server_name)
             }
@@ -945,7 +953,7 @@ impl SiteDetail {
                     self.open_findings();
                 }
                 KeyCode::Enter | KeyCode::Char(' ') => {
-                    return self.toggle_request_rule(db, message);
+                    return self.activate_option_row(db, message);
                 }
                 KeyCode::Char('/') => self.focus = Focus::Search,
                 _ => return Ok(KeyOutcome::Ignored),
@@ -1098,14 +1106,16 @@ impl SiteDetail {
         }
     }
 
-    /// Flips the selected request rule for this site.
+    /// Activates the selected option row: flips a request rule, toggles
+    /// the exploit rules, or cycles ModSecurity — whichever row the cursor
+    /// is on.
     ///
     /// A direct toggle rather than a popup: it's a single reversible
     /// change, the same reasoning the Dashboard's country list uses. The
     /// message carries the rule's caveat because the consequences show up
     /// somewhere other than this screen — and, for the TLS-only rules,
     /// that they apply to HTTPS blocks only.
-    fn toggle_request_rule(&mut self, db: &Db, message: &mut Option<String>) -> Result<KeyOutcome> {
+    fn activate_option_row(&mut self, db: &Db, message: &mut Option<String>) -> Result<KeyOutcome> {
         if self.options_state.selected() == Some(EXPLOITS_ROW) {
             return self.toggle_exploits(db, message);
         }
@@ -1362,7 +1372,10 @@ impl SiteDetail {
             Some(Policy::Blocked) => 2,
         };
         self.popup = Some(Popup {
-            target: PopupTarget::Bot(bot.id, bot.slug.clone()),
+            target: PopupTarget::Bot {
+                bot_id: bot.id,
+                slug: bot.slug.clone(),
+            },
             options: vec!["Use site & system default", "Allowed", "Blocked"],
             selected: selected_option,
         });
@@ -1390,7 +1403,7 @@ impl SiteDetail {
                     self.site.server_name
                 ))
             }
-            PopupTarget::Bot(bot_id, slug) => {
+            PopupTarget::Bot { bot_id, slug } => {
                 db.set_site_bot_override(self.site.id, bot_id, policy)?;
                 let label = policy.map_or("use site & system default".to_string(), |p| {
                     format!("{p:?}")

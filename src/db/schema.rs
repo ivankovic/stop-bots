@@ -1403,8 +1403,6 @@ mod tests {
     const DB_0_0_1: &str = include_str!("../../tests/fixtures/db/db-0.0.1.sql");
     const DB_0_0_15: &str = include_str!("../../tests/fixtures/db/db-0.0.15.sql");
 
-    /// Opens `fixture`, restored into a file, the way an upgraded binary
-    /// would find it on a host.
     /// `fixture`, restored into memory and taken through [`migrate`]: the
     /// same steps as on disk, minus the copy (which the `_on_disk` tests
     /// cover) and minus every fsync, so what these tests check about the

@@ -49,7 +49,7 @@
 //! what is selected where both have it.
 
 use super::*;
-use crate::health::{Level, Report};
+use crate::health::{Check, Level, Report};
 
 /// Rows in the simple screen's "Who can visit": humans only and the three
 /// categories. Old browsers is the advanced Policy panel's fifth row.
@@ -95,12 +95,6 @@ pub(super) fn verdict(
             advice: "The first check runs within a minute of starting.".to_string(),
         };
     };
-    let warned = |id: &str| {
-        report
-            .checks
-            .iter()
-            .find(|check| check.id == id && check.level >= Level::Warn)
-    };
     if let Some(check) = report.checks.iter().find(|c| c.level == Level::Critical) {
         return Verdict {
             level: Level::Critical,
@@ -112,7 +106,7 @@ pub(super) fn verdict(
             ),
         };
     }
-    if warned("nginx-applied").is_some_and(|check| check.detail.starts_with("no sites")) {
+    if no_sites_found(report) {
         return Verdict {
             level: Level::Warn,
             headline: "No sites found yet".to_string(),
@@ -124,7 +118,7 @@ pub(super) fn verdict(
                 .to_string(),
         };
     }
-    let waiting = warned("script-fresh").is_some() || warned("nginx-applied").is_some();
+    let waiting = changes_waiting(report);
     if waiting && !keeps_running {
         return Verdict {
             level: Level::Warn,
@@ -142,7 +136,7 @@ pub(super) fn verdict(
     if let Some(check) = report
         .checks
         .iter()
-        .find(|c| c.level == Level::Warn && !matches!(c.id, "script-fresh" | "nginx-applied"))
+        .find(|c| c.level == Level::Warn && !is_apply_check(c.id))
     {
         return Verdict {
             level: Level::Warn,
@@ -161,6 +155,41 @@ pub(super) fn verdict(
             String::new()
         },
     }
+}
+
+/// The check with `id`, when it is warning or worse — the verdict only
+/// ever acts on a check that is at least a warning.
+fn warned<'a>(report: &'a Report, id: &str) -> Option<&'a Check> {
+    report
+        .checks
+        .iter()
+        .find(|check| check.id == id && check.level >= Level::Warn)
+}
+
+/// Whether the `nginx-applied` check warns that no site was found, which
+/// leaves nothing to protect and so outranks every other warning. The
+/// detail's opening words are what that check reports when its scan found
+/// no site to write config for.
+fn no_sites_found(report: &Report) -> bool {
+    warned(report, "nginx-applied").is_some_and(|check| check.detail.starts_with("no sites"))
+}
+
+/// The check ids whose warning means changes are waiting to be applied —
+/// the firewall script (`script-fresh`) and the site configs
+/// (`nginx-applied`) differ from what is applied — rather than something
+/// wrong with the host.
+fn is_apply_check(id: &str) -> bool {
+    matches!(id, "script-fresh" | "nginx-applied")
+}
+
+/// Whether any check says changes are waiting to be applied. On a host
+/// that keeps running the schedule applies them within minutes, so they
+/// are not a warning there — see [`verdict`].
+fn changes_waiting(report: &Report) -> bool {
+    report
+        .checks
+        .iter()
+        .any(|check| is_apply_check(check.id) && check.level >= Level::Warn)
 }
 
 /// A check's detail up to its first colon: the checks put what happened
@@ -387,7 +416,7 @@ impl Dashboard {
                          they are not on this screen. Press v to see every check, and to switch \
                          one.",
                     )
-                    .takes_effect(self.keeps_running())
+                    .firewall_takes_effect(self.keeps_running())
             }
             Focus::Essentials => Explanation::new("Keep running by itself")
                 .para(

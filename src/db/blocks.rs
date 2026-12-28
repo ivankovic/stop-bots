@@ -27,7 +27,7 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
-use rusqlite::params;
+use rusqlite::{named_params, params};
 
 use super::{firewall_rule_from_row, now, Db, FirewallAction, FirewallRule, FIREWALL_RULE_COLUMNS};
 use crate::blocks::{RuleSource, SourceFilter};
@@ -52,18 +52,20 @@ pub struct BlockQuery {
 
 impl BlockQuery {
     /// The `WHERE` clause for everything but the search, taking the time
-    /// as `?1` and the source, if any, as `?2`. Expired rows are left out
-    /// rather than pruned: this is a read, and it runs on every page view.
+    /// as `:now` and the source, if any, as `:source`. Expired rows are
+    /// left out rather than pruned: this is a read, and it runs on every
+    /// page view.
     fn condition(&self) -> (String, Option<String>) {
-        let live = "(expires_at IS NULL OR expires_at > ?1)";
+        let live = "(expires_at IS NULL OR expires_at > :now)";
         match self.source {
-            // `?2` is always named, so every query takes the same two.
-            None => (format!("{live} AND ?2 IS NULL"), None),
-            Some(SourceFilter::Legacy) => {
-                (format!("{live} AND source IS NULL AND ?2 IS NULL"), None)
-            }
+            // `:source` is always named, so every query takes the same two.
+            None => (format!("{live} AND :source IS NULL"), None),
+            Some(SourceFilter::Legacy) => (
+                format!("{live} AND source IS NULL AND :source IS NULL"),
+                None,
+            ),
             Some(SourceFilter::Source(source)) => (
-                format!("{live} AND source = ?2"),
+                format!("{live} AND source = :source"),
                 Some(source.stored().to_string()),
             ),
         }
@@ -89,7 +91,7 @@ impl Db {
         let (condition, source) = query.condition();
         let count: i64 = self.conn.query_row(
             &format!("SELECT COUNT(*) FROM firewall_rules WHERE {condition}"),
-            params![now(), source],
+            named_params![":now": now(), ":source": source],
             |row| row.get(0),
         )?;
         Ok(count as usize)
@@ -121,10 +123,15 @@ impl Db {
         let (condition, source) = query.condition();
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {FIREWALL_RULE_COLUMNS} FROM firewall_rules WHERE {condition}
-             ORDER BY id DESC LIMIT ?3 OFFSET ?4"
+             ORDER BY id DESC LIMIT :limit OFFSET :offset"
         ))?;
         let rows = stmt.query_map(
-            params![now(), source, limit as i64, offset as i64],
+            named_params![
+                ":now": now(),
+                ":source": source,
+                ":limit": limit as i64,
+                ":offset": offset as i64
+            ],
             firewall_rule_from_row,
         )?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -140,7 +147,7 @@ impl Db {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT id, address FROM firewall_rules WHERE {condition} ORDER BY id DESC"
         ))?;
-        let rows = stmt.query_map(params![now(), source], |row| {
+        let rows = stmt.query_map(named_params![":now": now(), ":source": source], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })?;
         let mut ids = Vec::new();
@@ -196,12 +203,15 @@ impl Db {
                 "SELECT {FIREWALL_RULE_COLUMNS} FROM firewall_rules WHERE {condition}"
             ))?;
             let rules = stmt
-                .query_map(params![now(), source], firewall_rule_from_row)?
+                .query_map(
+                    named_params![":now": now(), ":source": source],
+                    firewall_rule_from_row,
+                )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             drop(stmt);
             self.conn.execute(
                 &format!("DELETE FROM firewall_rules WHERE {condition}"),
-                params![now(), source],
+                named_params![":now": now(), ":source": source],
             )?;
             self.record_unblocks(&rules)?;
             Ok(rules.len())

@@ -111,13 +111,13 @@ impl PtySession {
     }
 
     /// Waits until `needle` appears in the output, consuming through it.
-    pub fn exp_string(&mut self, needle: &str) -> Result<(), String> {
-        self.exp_any(&[needle]).map(|_| ())
+    pub fn expect_string(&mut self, needle: &str) -> Result<(), String> {
+        self.expect_any(&[needle]).map(|_| ())
     }
 
     /// Waits until the earliest of `needles` appears, consuming through it
     /// and returning the one that matched.
-    pub fn exp_any(&mut self, needles: &[&str]) -> Result<String, String> {
+    pub fn expect_any(&mut self, needles: &[&str]) -> Result<String, String> {
         let start = Instant::now();
         loop {
             let eof = self.read_available();
@@ -147,7 +147,7 @@ impl PtySession {
     }
 
     /// Waits for the child to close its side of the pty and exit.
-    pub fn exp_eof(&mut self) -> Result<(), String> {
+    pub fn expect_eof(&mut self) -> Result<(), String> {
         let start = Instant::now();
         loop {
             if self.read_available() {
@@ -201,7 +201,7 @@ fn tail(buf: &str) -> &str {
     &buf[buf.len().saturating_sub(600)..]
 }
 
-/// How long an `exp_string` waits before declaring failure.
+/// How long an `expect_string` waits before declaring failure.
 ///
 /// This is a *ceiling on waiting*, not a budget the tests spend: a passing
 /// expectation returns the moment the text arrives, so raising it costs
@@ -225,11 +225,10 @@ fn timeout_ms() -> u64 {
 }
 
 /// Spawns `stop-bots tui --db <db_path>` in a pty sized large enough for the
-/// UI to actually draw into. `rexpect`/the kernel default a freshly opened
-/// pty to a 0x0 window size, which makes every widget render into a
-/// zero-area `Rect` (nothing visible, ever) — so the size must be set
-/// explicitly via `TIOCSWINSZ` right after spawning, before the child's
-/// first draw.
+/// UI to actually draw into. The kernel defaults a freshly opened pty to a
+/// 0x0 window size, which makes every widget render into a zero-area `Rect`
+/// (nothing visible, ever) — so [`spawn_in_pty`] hands the size to
+/// `openpty` itself, before the child is spawned and can draw.
 fn spawn_tui(db_path: &Path) -> PtySession {
     spawn_tui_with_args(db_path, &[])
 }
@@ -362,14 +361,14 @@ fn an_apache_host_names_its_sites_screen_apache() {
     )
     .unwrap();
     let mut session = spawn_tui_cmd(&tmp.path().join("db.sqlite3"), &[], None, Some(&host_conf));
-    session.exp_string("Apache").unwrap();
+    session.expect_string("Apache").unwrap();
 
     send_key(&mut session, "4");
-    session.exp_string("none").unwrap();
+    session.expect_string("none").unwrap();
 
     send_key(&mut session, "q");
     send_key(&mut session, "q");
-    session.exp_eof().unwrap();
+    session.expect_eof().unwrap();
 }
 
 /// Sends a raw key sequence (no implicit newline); the pty write is
@@ -377,6 +376,15 @@ fn an_apache_host_names_its_sites_screen_apache() {
 fn send_key(session: &mut PtySession, keys: &str) {
     session.send(keys).unwrap();
 }
+
+/// The special keys, as the terminal encodes them — the escape sequences
+/// crossterm decodes into `KeyCode::Down` and friends. Named so a
+/// navigation test reads as the action it performs rather than as bytes
+/// to decode.
+const KEY_DOWN: &str = "\x1b[B";
+const KEY_UP: &str = "\x1b[A";
+const KEY_DELETE: &str = "\x1b[3~";
+const KEY_ENTER: &str = "\r";
 
 /// Sends a bare Escape, separated from whatever comes next by a short
 /// pause. crossterm's raw-mode parser briefly buffers a lone ESC byte to
@@ -399,15 +407,15 @@ fn send_escape(session: &mut PtySession) {
 /// label genuinely retransmits), not after a same-screen update — terminal
 /// output is diffed, so once a label has been drawn once, redrawing only
 /// the cell that changed (e.g. just the tag) never retransmits it again,
-/// and `exp_string(anchor)` would hang waiting for text that's already on
+/// and `expect_string(anchor)` would hang waiting for text that's already on
 /// screen but isn't coming down the wire a second time. On a freshly
-/// switched-to screen, plain `exp_string("ALLOWED")` isn't specific enough
+/// switched-to screen, plain `expect_string("ALLOWED")` isn't specific enough
 /// either: "Search Bots" is allowed by default, so that text is on screen
 /// regardless of whether the row actually being tested changed. Anchoring
 /// to the label first is what makes the assertion specific to that row.
 fn expect_status_after(session: &mut PtySession, anchor: &str) -> &'static str {
-    session.exp_string(anchor).unwrap();
-    let matched = session.exp_any(&["[ ALLOWED ]", "[ BLOCKED ]"]).unwrap();
+    session.expect_string(anchor).unwrap();
+    let matched = session.expect_any(&["[ ALLOWED ]", "[ BLOCKED ]"]).unwrap();
     if matched.contains("ALLOWED") {
         "ALLOWED"
     } else {
@@ -431,18 +439,18 @@ fn startup_enters_the_alternate_screen_and_clears_it_before_drawing() {
     let mut session = spawn_tui(&tmp.path().join("db.sqlite3"));
 
     session
-        .exp_string("\x1b[?1049h")
+        .expect_string("\x1b[?1049h")
         .expect("the TUI should enter the alternate screen");
-    // `exp_string` only scans forward, so finding this after the sequence
+    // `expect_string` only scans forward, so finding this after the sequence
     // above is also an assertion that the clear comes second.
     session
-        .exp_string("\x1b[2J")
+        .expect_string("\x1b[2J")
         .expect("the TUI should clear the screen before its first frame");
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 }
 
@@ -452,21 +460,21 @@ fn startup_enters_the_alternate_screen_and_clears_it_before_drawing() {
 fn question_mark_explains_the_selected_row_and_then_lists_every_key() {
     let tmp = tempfile::tempdir().unwrap();
     let mut session = spawn_tui(&tmp.path().join("db.sqlite3"));
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     send_key(&mut session, "?");
     // The first Dashboard row is Humans only; its explanation opens with
     // what it does, and the key column ends with the keys for anywhere.
-    session.exp_string("Serves").unwrap();
-    session.exp_string("anywhere").unwrap();
+    session.expect_string("Serves").unwrap();
+    session.expect_string("anywhere").unwrap();
 
     send_key(&mut session, "?");
-    session.exp_string("Navigation").unwrap();
+    session.expect_string("Navigation").unwrap();
 
     send_escape(&mut session);
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 }
 
@@ -479,7 +487,7 @@ fn question_mark_explains_the_selected_row_and_then_lists_every_key() {
 fn the_ssh_panel_fills_in_from_the_background_log_read() {
     let tmp = tempfile::tempdir().unwrap();
     let mut session = spawn_tui(&tmp.path().join("db.sqlite3"));
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     send_key(&mut session, "f");
     // Short needles on purpose. Switching screens redraws over the
@@ -488,16 +496,16 @@ fn the_ssh_panel_fills_in_from_the_background_log_read() {
     // screens happen to have in common at the same column. "Failed SSH"
     // is exactly that: its "e" lands on the "e" of "System-wide" and the
     // run is cut in two.
-    session.exp_string("logins").unwrap();
+    session.expect_string("logins").unwrap();
     // The fixture log that `spawn_tui` passes via --ssh-log has two failed
     // attempts from this address, and an accepted login from another that
     // must not appear: this panel ranks failures.
-    session.exp_string("203.0.113.50").unwrap();
+    session.expect_string("203.0.113.50").unwrap();
 
     send_key(&mut session, "q");
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 }
 
@@ -516,10 +524,10 @@ fn navigate_change_a_setting_and_quit() {
     // the *second* Policy row: the first is the humans-only switch, which
     // decides whether the three category rows below it can be edited at
     // all, so it leads the list.
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
     assert_eq!(expect_status_after(&mut session, "Scanners"), "BLOCKED");
 
-    send_key(&mut session, "\x1b[B");
+    send_key(&mut session, KEY_DOWN);
 
     // Open the popup for the selected row (Scanners) right on the
     // Dashboard — category defaults are edited here now, not on Bot
@@ -528,40 +536,40 @@ fn navigate_change_a_setting_and_quit() {
     // previous frame, and the space between the two words happens to land
     // on a cell that was already blank, so the diff skips re-sending it —
     // splitting the space out of the match avoids depending on that.)
-    send_key(&mut session, "\r");
-    session.exp_string("Scanners").unwrap();
-    session.exp_string("default").unwrap();
-    session.exp_string("Allowed").unwrap();
-    session.exp_string("Blocked").unwrap();
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("Scanners").unwrap();
+    session.expect_string("default").unwrap();
+    session.expect_string("Allowed").unwrap();
+    session.expect_string("Blocked").unwrap();
 
     // Move up to "Allowed" and confirm; the popup closes and the row
     // updates immediately, on the same screen.
-    send_key(&mut session, "\x1b[A");
-    send_key(&mut session, "\r");
-    session.exp_string("[ ALLOWED ]").unwrap();
-    session.exp_string("set").unwrap();
-    session.exp_string("to").unwrap();
-    session.exp_string("Allowed").unwrap();
+    send_key(&mut session, KEY_UP);
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("[ ALLOWED ]").unwrap();
+    session.expect_string("set").unwrap();
+    session.expect_string("to").unwrap();
+    session.expect_string("Allowed").unwrap();
 
     // Bot settings now shows bot-list sources (not categories): all three
     // known sources (App::new registers them all on startup, regardless of
     // which one was actually fetched), plus the known bots.
     send_key(&mut session, "b");
-    session.exp_string("sources").unwrap();
-    session.exp_string("ArcJet").unwrap();
-    session.exp_string("bots").unwrap();
-    session.exp_string("4").unwrap();
+    session.expect_string("sources").unwrap();
+    session.expect_string("ArcJet").unwrap();
+    session.expect_string("bots").unwrap();
+    session.expect_string("4").unwrap();
 
     // Enter on the selected source row opens an update-confirmation popup,
     // not an immediate fetch. "ai-robots-txt" sorts first alphabetically
     // among the three known source ids, so it's the one selected by
     // default here, not the seeded ArcJet one.
-    send_key(&mut session, "\r");
-    session.exp_string("Update").unwrap();
-    session.exp_string("ai.robots.txt").unwrap();
-    session.exp_string("Cancel").unwrap();
-    session.exp_string("Update").unwrap();
-    session.exp_string("now").unwrap();
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("Update").unwrap();
+    session.expect_string("ai.robots.txt").unwrap();
+    session.expect_string("Cancel").unwrap();
+    session.expect_string("Update").unwrap();
+    session.expect_string("now").unwrap();
 
     // Cancel rather than confirm: this test must not touch the network.
     send_escape(&mut session);
@@ -575,7 +583,7 @@ fn navigate_change_a_setting_and_quit() {
     // Quit from the Dashboard.
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 }
 
@@ -588,28 +596,28 @@ fn bot_settings_shows_the_known_sources_before_any_fetch_has_ever_run() {
     // no way to trigger a first fetch from the TUI.
     let tmp = tempfile::tempdir().unwrap();
     let mut session = spawn_tui(&tmp.path().join("db.sqlite3"));
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     send_key(&mut session, "b");
-    session.exp_string("sources").unwrap();
+    session.expect_string("sources").unwrap();
     // All three known sources show up, not just whichever was last used —
     // checked in the order they actually render (sorted by id:
     // "ai-robots-txt" < "nginx-bad-bots" < "well-known-bots"), since
-    // `exp_string` only ever scans forward through the stream.
-    session.exp_string("ai.robots.txt").unwrap();
+    // `expect_string` only ever scans forward through the stream.
+    session.expect_string("ai.robots.txt").unwrap();
     session
-        .exp_string("Nginx Ultimate Bad Bot Blocker")
+        .expect_string("Nginx Ultimate Bad Bot Blocker")
         .unwrap();
-    session.exp_string("ArcJet").unwrap();
-    session.exp_string("never updated").unwrap();
+    session.expect_string("ArcJet").unwrap();
+    session.expect_string("never updated").unwrap();
 
     // The selected row (ai.robots.txt, sorted first by id) is selectable
     // and its "Update now" option still works, even though the source has
     // never been fetched.
-    send_key(&mut session, "\r");
-    session.exp_string("Update").unwrap();
-    session.exp_string("ai.robots.txt").unwrap();
-    session.exp_string("Cancel").unwrap();
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("Update").unwrap();
+    session.expect_string("ai.robots.txt").unwrap();
+    session.expect_string("Cancel").unwrap();
 
     send_escape(&mut session);
 
@@ -620,10 +628,10 @@ fn bot_settings_shows_the_known_sources_before_any_fetch_has_ever_run() {
     // never re-sends that exact text — "wide" only appears once we're
     // actually back.
     send_key(&mut session, "q");
-    session.exp_string("Automatic").unwrap();
+    session.expect_string("Automatic").unwrap();
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 }
 
@@ -636,15 +644,15 @@ fn bot_details_search_filters_by_name_and_opens_a_bot_popup() {
     seed_bots(&db_path);
 
     let mut session = spawn_tui(&db_path);
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     send_key(&mut session, "b");
-    session.exp_string("details").unwrap();
+    session.expect_string("details").unwrap();
 
     // Before typing anything, the panel just hints at the search box rather
     // than dumping every bot — that's the whole point of this screen.
-    session.exp_string("Press").unwrap();
-    session.exp_string("search").unwrap();
+    session.expect_string("Press").unwrap();
+    session.expect_string("search").unwrap();
 
     // "jyxo" uniquely matches "Jyxo Crawler" among the seeded bots, and
     // isn't a substring of anything else already on screen (the source
@@ -652,7 +660,7 @@ fn bot_details_search_filters_by_name_and_opens_a_bot_popup() {
     // output can't skip retransmitting it by coincidence.
     send_key(&mut session, "/");
     send_key(&mut session, "jyxo");
-    session.exp_string("Jyxo Crawler").unwrap();
+    session.expect_string("Jyxo Crawler").unwrap();
 
     // The row's "(system)"/"(override)" tag is *not* asserted here, and
     // that is a deliberate retreat rather than an oversight. Since the
@@ -666,12 +674,12 @@ fn bot_details_search_filters_by_name_and_opens_a_bot_popup() {
     // which reads the rendered line rather than the wire.
 
     // Enter on the (only) match opens its override popup.
-    send_key(&mut session, "\r");
-    session.exp_string("Override").unwrap();
-    session.exp_string("jyxo-crawler").unwrap();
-    session.exp_string("Use system settings").unwrap();
-    session.exp_string("Allowed").unwrap();
-    session.exp_string("Blocked").unwrap();
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("Override").unwrap();
+    session.expect_string("jyxo-crawler").unwrap();
+    session.expect_string("Use system settings").unwrap();
+    session.expect_string("Allowed").unwrap();
+    session.expect_string("Blocked").unwrap();
 
     // Cancel via Escape rather than confirm: this test isn't about the
     // override write path, which is already covered by unit tests.
@@ -683,15 +691,15 @@ fn bot_details_search_filters_by_name_and_opens_a_bot_popup() {
     // instead: if focus hadn't actually returned to the sources panel, the
     // `q` below would be swallowed as literal search-query text (Bot
     // details treats every printable key as query text while focused)
-    // rather than backing out to the Dashboard, and the next `exp_string`
+    // rather than backing out to the Dashboard, and the next `expect_string`
     // would time out.
     send_escape(&mut session);
 
     send_key(&mut session, "q");
-    session.exp_string("Automatic").unwrap();
+    session.expect_string("Automatic").unwrap();
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 }
 
@@ -707,12 +715,12 @@ fn nginx_screen_scan_now_discovers_sites_from_the_tui() {
     // straight at it rather than copying is fine.
     let root = Path::new("tests/fixtures/nginx");
     let mut session = spawn_tui_with_root(&db_path, root);
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     send_key(&mut session, "n");
-    session.exp_string("Sites").unwrap();
-    session.exp_string("Press").unwrap();
-    session.exp_string("scan").unwrap();
+    session.expect_string("Sites").unwrap();
+    session.expect_string("Press").unwrap();
+    session.expect_string("scan").unwrap();
 
     // `r` opens a Cancel/Scan-now confirmation popup, same as Bot
     // settings' source-update popup — even though there's nothing in the
@@ -720,26 +728,26 @@ fn nginx_screen_scan_now_discovers_sites_from_the_tui() {
     // (Not Enter: that now opens a site's detail view instead, once one
     // exists — see site_detail_search_and_override_a_site_from_the_tui.)
     send_key(&mut session, "r");
-    session.exp_string("Scan").unwrap();
-    session.exp_string("Cancel").unwrap();
+    session.expect_string("Scan").unwrap();
+    session.expect_string("Cancel").unwrap();
     // Checked as "now" alone, not the literal "Scan now": the popup title
     // ("Scan <root>?") already sent "Scan" moments earlier, so re-anchoring
     // on that exact word risks the terminal-output-diffing coincidence
     // documented in this file's other tests.
-    session.exp_string("now").unwrap();
+    session.expect_string("now").unwrap();
 
-    send_key(&mut session, "\x1b[B"); // Cancel -> Scan now
-    send_key(&mut session, "\r");
+    send_key(&mut session, KEY_DOWN); // Cancel -> Scan now
+    send_key(&mut session, KEY_ENTER);
 
     // The scan ran synchronously (no async fetch involved, unlike bot-list
     // sources): the discovered site appears immediately.
-    session.exp_string("example.com").unwrap();
+    session.expect_string("example.com").unwrap();
 
     send_key(&mut session, "q");
-    session.exp_string("Automatic").unwrap();
+    session.expect_string("Automatic").unwrap();
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 }
 
@@ -823,9 +831,9 @@ fn wait_for_systemctl_calls(calls: &Path, want: usize) -> String {
 /// selection starts at the top, so the caller picks the site with Down.
 fn apply_selected_site(session: &mut PtySession) {
     send_key(session, "a");
-    session.exp_string("Cancel").unwrap();
-    send_key(session, "\x1b[B"); // Cancel -> Apply now
-    send_key(session, "\r");
+    session.expect_string("Cancel").unwrap();
+    send_key(session, KEY_DOWN); // Cancel -> Apply now
+    send_key(session, KEY_ENTER);
 }
 
 /// The reload NGINX needs after an apply runs in the background now, so
@@ -840,18 +848,18 @@ fn apply_selected_site(session: &mut PtySession) {
 #[test]
 fn applying_a_site_reloads_nginx_without_blocking_the_tui() {
     let (_tmp, mut session, calls, gate) = site_tui_with_a_holdable_reload();
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     send_key(&mut session, "n");
-    session.exp_string("Sites").unwrap();
+    session.expect_string("Sites").unwrap();
     apply_selected_site(&mut session);
 
     // The apply's own result lands immediately, with the reload still out.
-    session.exp_string("UP").unwrap();
+    session.expect_string("UP").unwrap();
     // And the TUI keeps taking input while it is: jump to the Dashboard
     // and watch it draw, with `systemctl` still parked on the gate.
     send_key(&mut session, "d");
-    session.exp_string("Automatic").unwrap();
+    session.expect_string("Automatic").unwrap();
 
     let so_far = std::fs::read_to_string(&calls).unwrap_or_default();
     assert!(
@@ -869,7 +877,7 @@ fn applying_a_site_reloads_nginx_without_blocking_the_tui() {
 
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 }
 
@@ -885,27 +893,27 @@ fn applying_a_site_reloads_nginx_without_blocking_the_tui() {
 #[test]
 fn a_second_apply_during_a_reload_still_gets_its_own_reload() {
     let (_tmp, mut session, calls, gate) = site_tui_with_a_holdable_reload();
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     send_key(&mut session, "n");
-    session.exp_string("Sites").unwrap();
+    session.expect_string("Sites").unwrap();
 
     // Both applies happen while the gate holds the first reload open, so
     // the second one is necessarily requested mid-flight.
     apply_selected_site(&mut session);
-    session.exp_string("UP").unwrap();
-    send_key(&mut session, "\x1b[B"); // next site in the list
+    session.expect_string("UP").unwrap();
+    send_key(&mut session, KEY_DOWN); // next site in the list
     apply_selected_site(&mut session);
-    session.exp_string("UP").unwrap();
+    session.expect_string("UP").unwrap();
 
     std::fs::remove_file(&gate).unwrap();
     wait_for_systemctl_calls(&calls, 2);
 
     send_key(&mut session, "q");
-    session.exp_string("Automatic").unwrap();
+    session.expect_string("Automatic").unwrap();
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 }
 
@@ -922,32 +930,32 @@ fn nginx_screen_apply_writes_the_selected_sites_rule_to_its_own_file() {
     scan_sites(&db_path, &nginx_root);
 
     let mut session = spawn_tui(&db_path);
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     send_key(&mut session, "n");
-    session.exp_string("Sites").unwrap();
+    session.expect_string("Sites").unwrap();
     // Nothing's been applied to disk yet, but a rule is expected (the
     // global AI default blocks AISearchBot with no overrides needed).
-    session.exp_string("STALE").unwrap();
+    session.expect_string("STALE").unwrap();
 
     // "example.com" sorts first and is selected by default. `a` opens a
     // Cancel/Apply-now popup, same shape as `r`'s scan popup.
     send_key(&mut session, "a");
     session
-        .exp_string("Apply blocking rules to example.com")
+        .expect_string("Apply blocking rules to example.com")
         .unwrap();
-    session.exp_string("Cancel").unwrap();
-    session.exp_string("now").unwrap();
+    session.expect_string("Cancel").unwrap();
+    session.expect_string("now").unwrap();
 
-    send_key(&mut session, "\x1b[B"); // Cancel -> Apply now
-    send_key(&mut session, "\r");
-    session.exp_string("UP TO DATE").unwrap();
+    send_key(&mut session, KEY_DOWN); // Cancel -> Apply now
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("UP TO DATE").unwrap();
 
     send_key(&mut session, "q");
-    session.exp_string("Automatic").unwrap();
+    session.expect_string("Automatic").unwrap();
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 
     // Belt-and-suspenders: the file itself carries the rule, and only
@@ -977,28 +985,28 @@ fn nginx_screen_apply_all_writes_the_rule_to_every_sites_own_file() {
     scan_sites(&db_path, &nginx_root);
 
     let mut session = spawn_tui(&db_path);
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     send_key(&mut session, "n");
-    session.exp_string("Sites").unwrap();
-    session.exp_string("STALE").unwrap();
+    session.expect_string("Sites").unwrap();
+    session.expect_string("STALE").unwrap();
 
     // Shift+A opens a Cancel/Apply-now popup covering both discovered
     // sites at once, distinct from `a`'s single-site popup.
     send_key(&mut session, "A");
     session
-        .exp_string("Apply blocking rules to all 2 site(s)")
+        .expect_string("Apply blocking rules to all 2 site(s)")
         .unwrap();
 
-    send_key(&mut session, "\x1b[B"); // Cancel -> Apply now
-    send_key(&mut session, "\r");
-    session.exp_string("UP TO DATE").unwrap();
+    send_key(&mut session, KEY_DOWN); // Cancel -> Apply now
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("UP TO DATE").unwrap();
 
     send_key(&mut session, "q");
-    session.exp_string("Automatic").unwrap();
+    session.expect_string("Automatic").unwrap();
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 
     // Both files, not just one, got the rule this time.
@@ -1040,21 +1048,21 @@ fn nginx_screen_apply_failure_shows_a_dismissible_alert_with_a_root_suggestion()
     std::fs::set_permissions(&example_com_path, perms).unwrap();
 
     let mut session = spawn_tui(&db_path);
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     send_key(&mut session, "n");
-    session.exp_string("Sites").unwrap();
-    session.exp_string("STALE").unwrap();
+    session.expect_string("Sites").unwrap();
+    session.expect_string("STALE").unwrap();
 
     send_key(&mut session, "a");
     session
-        .exp_string("Apply blocking rules to example.com")
+        .expect_string("Apply blocking rules to example.com")
         .unwrap();
-    send_key(&mut session, "\x1b[B"); // Cancel -> Apply now
-    send_key(&mut session, "\r");
+    send_key(&mut session, KEY_DOWN); // Cancel -> Apply now
+    send_key(&mut session, KEY_ENTER);
 
-    session.exp_string("Apply failed").unwrap();
-    session.exp_string("Try running as root").unwrap();
+    session.expect_string("Apply failed").unwrap();
+    session.expect_string("Try running as root").unwrap();
 
     // Dismiss the alert and quit. Not re-asserting "STALE" reappears here:
     // the alert's own text and the row's tag can share individual
@@ -1063,13 +1071,13 @@ fn nginx_screen_apply_failure_shows_a_dismissible_alert_with_a_root_suggestion()
     // file (only a differing tail retransmits) — the file-content check
     // below is a more reliable way to confirm the write really didn't
     // happen.
-    send_key(&mut session, "\r");
+    send_key(&mut session, KEY_ENTER);
 
     send_key(&mut session, "q");
-    session.exp_string("Automatic").unwrap();
+    session.expect_string("Automatic").unwrap();
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 
     // Belt-and-suspenders: the file must be completely untouched by the
@@ -1095,17 +1103,17 @@ fn open_site_detail(tmp: &tempfile::TempDir) -> PtySession {
     scan_sites(&db_path, Path::new("tests/fixtures/nginx"));
 
     let mut session = spawn_tui(&db_path);
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     send_key(&mut session, "n");
-    session.exp_string("Sites").unwrap();
+    session.expect_string("Sites").unwrap();
     // "example.com" sorts before "localhost" and is selected by default.
-    session.exp_string("example.com").unwrap();
+    session.expect_string("example.com").unwrap();
 
     // Enter drills into the selected site's detail view rather than
     // opening the rescan popup (that's `r`).
-    send_key(&mut session, "\r");
-    session.exp_string("categories").unwrap();
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("categories").unwrap();
     session
 }
 
@@ -1118,19 +1126,19 @@ fn site_detail_overrides_a_category_for_one_site() {
     let mut session = open_site_detail(&tmp);
 
     // Move to the Search Bots row (index 1) and open its popup.
-    send_key(&mut session, "\x1b[B");
-    send_key(&mut session, "\r");
-    session.exp_string("Use system default").unwrap();
-    session.exp_string("Allowed").unwrap();
-    session.exp_string("Blocked").unwrap();
+    send_key(&mut session, KEY_DOWN);
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("Use system default").unwrap();
+    session.expect_string("Allowed").unwrap();
+    session.expect_string("Blocked").unwrap();
 
-    send_key(&mut session, "\x1b[B");
-    send_key(&mut session, "\x1b[B"); // Use system default -> Allowed -> Blocked
-    send_key(&mut session, "\r");
+    send_key(&mut session, KEY_DOWN);
+    send_key(&mut session, KEY_DOWN); // Use system default -> Allowed -> Blocked
+    send_key(&mut session, KEY_ENTER);
     // Checked as "override)" alone, not the literal "(site override)": the
     // row previously read "(system)", which shares its leading "(s", and
     // the diffed terminal only retransmits the differing tail.
-    session.exp_string("override)").unwrap();
+    session.expect_string("override)").unwrap();
 }
 
 /// A site's *per-bot* override, on its own — reached through the search
@@ -1143,14 +1151,14 @@ fn site_detail_searches_for_a_bot_and_overrides_it_for_one_site() {
 
     send_key(&mut session, "/");
     send_key(&mut session, "jyxo");
-    session.exp_string("Jyxo Crawler").unwrap();
+    session.expect_string("Jyxo Crawler").unwrap();
 
-    send_key(&mut session, "\r");
-    session.exp_string("Use site & system default").unwrap();
-    send_key(&mut session, "\x1b[B");
-    send_key(&mut session, "\x1b[B"); // -> Blocked
-    send_key(&mut session, "\r");
-    session.exp_string("override)").unwrap();
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("Use site & system default").unwrap();
+    send_key(&mut session, KEY_DOWN);
+    send_key(&mut session, KEY_DOWN); // -> Blocked
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("override)").unwrap();
 
     // Leaving the search box and then the detail view returns to the site
     // list, rather than backing all the way out to the Dashboard. There's
@@ -1161,7 +1169,7 @@ fn site_detail_searches_for_a_bot_and_overrides_it_for_one_site() {
     send_escape(&mut session);
     send_escape(&mut session);
     send_key(&mut session, "q");
-    session.exp_string("Automatic").unwrap();
+    session.expect_string("Automatic").unwrap();
 }
 
 /// The simple screen, and `v` to every screen and back. `--root` is an
@@ -1178,20 +1186,20 @@ fn the_simple_screen_and_v_to_every_screen_and_back() {
     let root = tmp.path().join("nginx");
     std::fs::create_dir_all(&root).unwrap();
     let mut session = spawn_tui_with_root(&db_path, &root);
-    session.exp_string("Overview").unwrap();
+    session.expect_string("Overview").unwrap();
     // "Press 'v' to enable advanced mode", beside the tabs.
-    session.exp_string("enable").unwrap();
-    session.exp_string("Who").unwrap();
+    session.expect_string("enable").unwrap();
+    session.expect_string("Who").unwrap();
 
     send_key(&mut session, "v");
-    session.exp_string("Automatic").unwrap();
+    session.expect_string("Automatic").unwrap();
 
     send_key(&mut session, "v");
-    session.exp_string("Running").unwrap();
+    session.expect_string("Running").unwrap();
 
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the simple screen");
 }
 
@@ -1199,21 +1207,21 @@ fn the_simple_screen_and_v_to_every_screen_and_back() {
 fn help_screen_opens_and_returns_to_the_previous_screen() {
     let tmp = tempfile::tempdir().unwrap();
     let mut session = spawn_tui(&tmp.path().join("db.sqlite3"));
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     send_key(&mut session, "n");
-    session.exp_string("Sites").unwrap();
+    session.expect_string("Sites").unwrap();
 
     // `?` explains the site list first; `?` again is the key reference.
     send_key(&mut session, "?");
-    session.exp_string("scans").unwrap();
+    session.expect_string("scans").unwrap();
     send_key(&mut session, "?");
-    session.exp_string("Navigation").unwrap();
-    session.exp_string("explain").unwrap();
+    session.expect_string("Navigation").unwrap();
+    session.expect_string("explain").unwrap();
 
     // Esc on Help goes back to NGINX, not the Dashboard.
     send_key(&mut session, "\x1b");
-    session.exp_string("Sites").unwrap();
+    session.expect_string("Sites").unwrap();
 
     // `q` on a non-Dashboard screen backs out to the Dashboard rather than
     // quitting; only a second `q`, now on the Dashboard, actually quits.
@@ -1221,10 +1229,10 @@ fn help_screen_opens_and_returns_to_the_previous_screen() {
     // same cell the previous screen's "Sites" title left a coincidentally
     // identical "S", so the diffed terminal output never re-sends it.)
     send_key(&mut session, "q");
-    session.exp_string("Automatic").unwrap();
+    session.expect_string("Automatic").unwrap();
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 }
 
@@ -1245,25 +1253,25 @@ fn dashboard_geo_blocking_add_and_remove_a_country() {
     }
 
     let mut session = spawn_tui(&db_path);
-    session.exp_string("Dashboard").unwrap();
-    session.exp_string("Geo").unwrap();
-    session.exp_string("country,").unwrap();
+    session.expect_string("Dashboard").unwrap();
+    session.expect_string("Geo").unwrap();
+    session.expect_string("country,").unwrap();
 
     // Down past the last Policy row — the humans-only switch, then
     // Scanners/Search Bots/AI Bots, then Old browsers and HTTP libraries
     // — flows focus over into the Countries list, landing on its first
     // row — the fixed "add a country" action.
-    send_key(&mut session, "\x1b[B");
-    send_key(&mut session, "\x1b[B");
-    send_key(&mut session, "\x1b[B");
-    send_key(&mut session, "\x1b[B");
-    send_key(&mut session, "\x1b[B");
-    send_key(&mut session, "\x1b[B");
-    send_key(&mut session, "\r");
-    session.exp_string("Add a country").unwrap();
+    send_key(&mut session, KEY_DOWN);
+    send_key(&mut session, KEY_DOWN);
+    send_key(&mut session, KEY_DOWN);
+    send_key(&mut session, KEY_DOWN);
+    send_key(&mut session, KEY_DOWN);
+    send_key(&mut session, KEY_DOWN);
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("Add a country").unwrap();
 
     send_key(&mut session, "nl");
-    send_key(&mut session, "\r");
+    send_key(&mut session, KEY_ENTER);
 
     // Already fetched: adds it immediately, no "Fetching…" network step.
     // Default geo mode is Blocklist, so this blocks NL. Checked in actual
@@ -1272,8 +1280,8 @@ fn dashboard_geo_blocking_add_and_remove_a_country() {
     // "range(s)" would consume past the row's text while scanning for the
     // message, then hang waiting for "range(s)" to retransmit, which a
     // diffed terminal never does once it's already on screen.
-    session.exp_string("range(s)").unwrap();
-    session.exp_string("Blocked NL").unwrap();
+    session.expect_string("range(s)").unwrap();
+    session.expect_string("Blocked NL").unwrap();
 
     // One more Down selects the new "nl" row; Delete removes it directly
     // (no confirmation popup, unlike a category default). Checked as
@@ -1281,13 +1289,13 @@ fn dashboard_geo_blocking_add_and_remove_a_country() {
     // message) and "Removed NL" coincidentally share identical trailing
     // characters ("ed NL") at the same screen position, so the diffed
     // terminal only retransmits the part that actually changed.
-    send_key(&mut session, "\x1b[B");
-    send_key(&mut session, "\x1b[3~");
-    session.exp_string("Remov").unwrap();
+    send_key(&mut session, KEY_DOWN);
+    send_key(&mut session, KEY_DELETE);
+    session.expect_string("Remov").unwrap();
 
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 }
 
@@ -1299,31 +1307,31 @@ fn dashboard_geo_blocking_add_and_remove_a_country() {
 fn the_command_palette_runs_a_typed_command() {
     let tmp = tempfile::tempdir().unwrap();
     let mut session = spawn_tui(&tmp.path().join("db.sqlite3"));
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     send_key(&mut session, "n");
-    session.exp_string("Sites").unwrap();
+    session.expect_string("Sites").unwrap();
 
     send_key(&mut session, ":");
-    session.exp_string("Commands").unwrap();
+    session.expect_string("Commands").unwrap();
     // A word from the unfiltered list that is not on the NGINX screen.
-    session.exp_string("Update").unwrap();
+    session.expect_string("Update").unwrap();
 
     // Narrow to one row. Not checked on the query line: each keystroke
     // redraws one cell, so "re-read" never arrives contiguously. The
     // filtered row does — it moves to the top of the list, where "Go to
     // Dashboard" was, and differs from it in every cell.
     send_key(&mut session, "re-read");
-    session.exp_string("Re-read").unwrap();
+    session.expect_string("Re-read").unwrap();
 
-    send_key(&mut session, "\r");
-    session.exp_string("Failed").unwrap();
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("Failed").unwrap();
 
     send_key(&mut session, "q");
-    session.exp_string("Automatic").unwrap();
+    session.expect_string("Automatic").unwrap();
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 }
 
@@ -1335,13 +1343,13 @@ fn the_command_palette_runs_a_typed_command() {
 fn dashboard_geo_mode_toggle_switches_to_allowlist() {
     let tmp = tempfile::tempdir().unwrap();
     let mut session = spawn_tui(&tmp.path().join("db.sqlite3"));
-    session.exp_string("Dashboard").unwrap();
-    session.exp_string("blocklist").unwrap();
+    session.expect_string("Dashboard").unwrap();
+    session.expect_string("blocklist").unwrap();
 
     send_key(&mut session, "m");
-    session.exp_string("Geo mode").unwrap();
+    session.expect_string("Geo mode").unwrap();
     session
-        .exp_string("Blocklist (block selected countries)")
+        .expect_string("Blocklist (block selected countries)")
         .unwrap();
     // Checked as split substrings, not verbatim, same reasoning as the
     // confirmation message below: the diffed terminal only retransmits
@@ -1349,11 +1357,11 @@ fn dashboard_geo_mode_toggle_switches_to_allowlist() {
     // given run of characters comes across as one contiguous write depends
     // on everything else the Dashboard drew before this popup opened, not
     // just the popup's own (unchanged) position.
-    session.exp_string("Allowlist").unwrap();
-    session.exp_string("(block").unwrap();
-    session.exp_string("everything").unwrap();
-    session.exp_string("except").unwrap();
-    session.exp_string("selected)").unwrap();
+    session.expect_string("Allowlist").unwrap();
+    session.expect_string("(block").unwrap();
+    session.expect_string("everything").unwrap();
+    session.expect_string("except").unwrap();
+    session.expect_string("selected)").unwrap();
 
     // Move to "Allowlist" and confirm. The confirmation lands in the Log
     // panel; checked as two split substrings, not verbatim, because the
@@ -1362,18 +1370,18 @@ fn dashboard_geo_mode_toggle_switches_to_allowlist() {
     // terminal never retransmits them. (The Geo panel's title flips to
     // "allowlist" in the same frame, but shares too many letters with
     // "blocklist" at the same cells to be a needle.)
-    send_key(&mut session, "\x1b[B");
-    send_key(&mut session, "\r");
+    send_key(&mut session, KEY_DOWN);
+    send_key(&mut session, KEY_ENTER);
     // With no country on the list it blocks every address not trusted,
     // so it asks first.
-    session.exp_string("Switch").unwrap();
-    send_key(&mut session, "\r");
-    session.exp_string("Geo mode").unwrap();
-    session.exp_string("Allowlist,").unwrap();
+    session.expect_string("Switch").unwrap();
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("Geo mode").unwrap();
+    session.expect_string("Allowlist,").unwrap();
 
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 }
 
@@ -1384,20 +1392,20 @@ fn dashboard_geo_mode_toggle_switches_to_allowlist() {
 fn dashboard_geo_mode_only_trusted_ips() {
     let tmp = tempfile::tempdir().unwrap();
     let mut session = spawn_tui(&tmp.path().join("db.sqlite3"));
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     send_key(&mut session, "m");
-    session.exp_string("Geo mode").unwrap();
-    session.exp_string("trusted").unwrap();
-    send_key(&mut session, "\x1b[B");
-    send_key(&mut session, "\x1b[B");
-    send_key(&mut session, "\r");
-    session.exp_string("(0)").unwrap();
-    session.exp_string("nothing").unwrap();
+    session.expect_string("Geo mode").unwrap();
+    session.expect_string("trusted").unwrap();
+    send_key(&mut session, KEY_DOWN);
+    send_key(&mut session, KEY_DOWN);
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("(0)").unwrap();
+    session.expect_string("nothing").unwrap();
 
     send_key(&mut session, "q");
     session
-        .exp_eof()
+        .expect_eof()
         .expect("process should exit after q on the Dashboard");
 }
 
@@ -1448,7 +1456,7 @@ fn dashboard_render_popup_arms_a_revert_applies_and_keeps_on_y() {
     let (fakebin, log) = fake_firewall_tools(tmp.path());
 
     let mut session = spawn_tui_with_fake_tools(&db_path, &fakebin);
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     // Open the render popup; replace the default output path with ours.
     send_key(&mut session, "F");
@@ -1456,7 +1464,7 @@ fn dashboard_render_popup_arms_a_revert_applies_and_keeps_on_y() {
     // cells that changed, and the spaces between words routinely land on
     // cells that were already blank — so a multi-word needle may never
     // arrive contiguously even though every word is on screen.
-    session.exp_string("writing:").unwrap();
+    session.expect_string("writing:").unwrap();
     for _ in 0.."/etc/stop-bots/firewall.nft".len() {
         send_key(&mut session, "\x7f");
     }
@@ -1466,14 +1474,14 @@ fn dashboard_render_popup_arms_a_revert_applies_and_keeps_on_y() {
     // Space toggles "apply after writing"; Enter confirms (backend defaults
     // to nftables).
     send_key(&mut session, " ");
-    send_key(&mut session, "\r");
-    session.exp_string("Reverting").unwrap();
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("Reverting").unwrap();
     assert!(
         !out_path.exists(),
         "nothing is the boot script until it is kept"
     );
     send_key(&mut session, "y");
-    session.exp_string("Kept").unwrap();
+    session.expect_string("Kept").unwrap();
 
     // Armed, then applied, then disarmed — in that order.
     let rendered = tmp.path().join("fw.next.nft");
@@ -1501,7 +1509,7 @@ fn dashboard_render_popup_arms_a_revert_applies_and_keeps_on_y() {
     );
 
     send_key(&mut session, "q");
-    session.exp_eof().unwrap();
+    session.expect_eof().unwrap();
 }
 
 /// `render-firewall --apply` on a terminal: the same question, asked on
@@ -1527,10 +1535,10 @@ fn render_firewall_apply_on_a_terminal_keeps_the_rules_on_y() {
     let (fakebin, log) = fake_firewall_tools(tmp.path());
 
     let mut session = spawn_render_firewall_apply(tmp.path(), &fakebin);
-    session.exp_string("Reverting").unwrap();
+    session.expect_string("Reverting").unwrap();
     send_key(&mut session, "y\n");
-    session.exp_string("Kept").unwrap();
-    session.exp_eof().unwrap();
+    session.expect_string("Kept").unwrap();
+    session.expect_eof().unwrap();
 
     let seen = calls(&log);
     assert!(
@@ -1550,10 +1558,10 @@ fn render_firewall_apply_on_a_terminal_reverts_on_n() {
     let (fakebin, log) = fake_firewall_tools(tmp.path());
 
     let mut session = spawn_render_firewall_apply(tmp.path(), &fakebin);
-    session.exp_string("Reverting").unwrap();
+    session.expect_string("Reverting").unwrap();
     send_key(&mut session, "n\n");
-    session.exp_string("Reverted").unwrap();
-    session.exp_eof().unwrap();
+    session.expect_string("Reverted").unwrap();
+    session.expect_eof().unwrap();
 
     // There was no applied script before, so "the previous rules" are no
     // stop-bots table at all.
@@ -1587,22 +1595,22 @@ fn the_blocks_screen_lists_a_rule_with_its_source_and_unblocks_it() {
         .unwrap();
     }
     let mut session = spawn_tui(&db_path);
-    session.exp_string("Dashboard").unwrap();
+    session.expect_string("Dashboard").unwrap();
 
     send_key(&mut session, "5");
-    session.exp_string("198.51.100.77").unwrap();
-    session.exp_string("(CLI)").unwrap();
+    session.expect_string("198.51.100.77").unwrap();
+    session.expect_string("(CLI)").unwrap();
 
     // Enter asks first, and a second one is the yes.
-    send_key(&mut session, "\r");
-    session.exp_string("cancel").unwrap();
-    send_key(&mut session, "\r");
+    send_key(&mut session, KEY_ENTER);
+    session.expect_string("cancel").unwrap();
+    send_key(&mut session, KEY_ENTER);
     // The screen says what happened on the Dashboard; here the row goes.
-    session.exp_string("stored.").unwrap();
+    session.expect_string("stored.").unwrap();
 
     send_key(&mut session, "q");
     send_key(&mut session, "q");
-    session.exp_eof().unwrap();
+    session.expect_eof().unwrap();
     let db = stop_bots::db::Db::open(&db_path).unwrap();
     assert!(db.list_firewall_rules().unwrap().is_empty());
 }

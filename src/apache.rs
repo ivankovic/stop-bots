@@ -348,6 +348,15 @@ fn bare_name(name: &str) -> String {
     name.split(':').next().unwrap_or(name).to_string()
 }
 
+/// The scanner's state for the `<VirtualHost>` currently open: the host
+/// being built, and the stack of nested section names open inside it.
+/// Named rather than a tuple because `VirtualHost::open` is a byte offset
+/// while `open_sections` is a name stack — two different kinds of "open".
+struct ScanState {
+    host: VirtualHost,
+    open_sections: Vec<String>,
+}
+
 /// Every `<VirtualHost>` in `content`, in order.
 ///
 /// Only whole-line comments are comments in Apache, and only a line
@@ -356,8 +365,7 @@ fn bare_name(name: &str) -> String {
 /// never be read as structure, whatever a quoted pattern in it holds.
 fn virtual_hosts(content: &str) -> Vec<VirtualHost> {
     let mut hosts = Vec::new();
-    // The open `<VirtualHost>`, and the sections open inside it.
-    let mut current: Option<(VirtualHost, Vec<String>)> = None;
+    let mut current: Option<ScanState> = None;
     for line in lines(content) {
         let text = line.text.trim();
         if text.is_empty() || text.starts_with('#') {
@@ -367,8 +375,8 @@ fn virtual_hosts(content: &str) -> Vec<VirtualHost> {
             match (&mut current, name.as_str(), closing) {
                 (None, "virtualhost", false) => {
                     let is_tls = args.iter().any(|addr| addr.ends_with(":443"));
-                    current = Some((
-                        VirtualHost {
+                    current = Some(ScanState {
+                        host: VirtualHost {
                             names: Vec::new(),
                             is_tls,
                             addresses: args.clone(),
@@ -377,33 +385,37 @@ fn virtual_hosts(content: &str) -> Vec<VirtualHost> {
                             directives: Vec::new(),
                             server_scope: Vec::new(),
                         },
-                        Vec::new(),
-                    ));
+                        open_sections: Vec::new(),
+                    });
                 }
-                (Some((host, open)), "virtualhost", true) if open.is_empty() => {
-                    host.close = line.start;
-                    let (mut host, _) = current.take().expect("a host is open");
+                (Some(state), "virtualhost", true) if state.open_sections.is_empty() => {
+                    state.host.close = line.start;
+                    let ScanState { mut host, .. } = current.take().expect("a host is open");
                     finish(&mut host);
                     hosts.push(host);
                 }
-                (Some((_, open)), _, false) => open.push(name),
-                (Some((_, open)), _, true) => {
-                    open.pop();
+                (Some(state), _, false) => state.open_sections.push(name),
+                (Some(state), _, true) => {
+                    state.open_sections.pop();
                 }
                 (None, _, _) => {}
             }
             continue;
         }
-        if let Some((host, open)) = &mut current {
+        if let Some(state) = &mut current {
             let mut parts = words(text);
             if parts.is_empty() {
                 continue;
             }
             let name = parts.remove(0).to_ascii_lowercase();
-            if open.iter().all(|section| is_conditional(section)) {
-                host.server_scope.push((name.clone(), parts.clone()));
+            if state
+                .open_sections
+                .iter()
+                .all(|section| is_conditional(section))
+            {
+                state.host.server_scope.push((name.clone(), parts.clone()));
             }
-            host.directives.push((name, parts));
+            state.host.directives.push((name, parts));
         }
     }
     hosts

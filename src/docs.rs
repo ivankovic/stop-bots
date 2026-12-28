@@ -36,8 +36,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-/// Writes every man page and completion script for `cmd` under `out`, and
-/// returns the paths written.
+/// Writes every man page and completion script for `cmd` under `out`.
+///
+/// Returns every path in `out/man` once the pages are written — not only
+/// the ones this run wrote, but whatever else the directory already
+/// held — together with the three completion scripts.
 pub fn generate(cmd: clap::Command, out: &Path) -> Result<Vec<PathBuf>> {
     use clap_complete::Shell;
 

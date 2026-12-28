@@ -278,6 +278,76 @@ impl ProtectionRow {
 /// a second key and a free-text number entry for one field.
 const PROTECTION_TTL_CHOICES: [i64; 3] = [1, 7, 30];
 
+/// What a confirmed [`Popup::Protection`] option means. The popup's
+/// `selected` is only a cursor position in [`protection_options`]; this
+/// is what that position stands for, and it depends on the row: a feed
+/// or a plain switch is a boolean, the Outbound row picks one of
+/// [`crate::egress::Mode::ALL`], and a detector is Off or On with one of
+/// [`PROTECTION_TTL_CHOICES`]' TTLs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProtectionChoice {
+    /// A boolean row — a feed or a plain Off/On switch: whether it is on.
+    Toggle(bool),
+    /// The Outbound row: the mode to switch to.
+    Outbound(crate::egress::Mode),
+    /// A detector row: `None` is Off, `Some(days)` is On, blocking for
+    /// that many days.
+    Detector(Option<i64>),
+}
+
+impl ProtectionChoice {
+    /// What the popup's cursor `index` means for `row`, mirroring
+    /// [`protection_options`]: option 0 is always Off, a boolean row's
+    /// option 1 is On, the Outbound row's options are `Mode::ALL` in
+    /// order, and a detector's remaining options are the TTL choices.
+    fn from_index(row: ProtectionRow, index: usize) -> Self {
+        if row == ProtectionRow::Outbound {
+            return Self::Outbound(
+                crate::egress::Mode::ALL
+                    .get(index)
+                    .copied()
+                    .unwrap_or_default(),
+            );
+        }
+        if !row.is_detector() {
+            return Self::Toggle(index == 1);
+        }
+        if index == 0 {
+            return Self::Detector(None);
+        }
+        Self::Detector(Some(
+            PROTECTION_TTL_CHOICES
+                .get(index - 1)
+                .copied()
+                .unwrap_or(PROTECTION_TTL_CHOICES[0]),
+        ))
+    }
+
+    /// The on/off of a boolean row.
+    fn toggle(self) -> bool {
+        match self {
+            Self::Toggle(on) => on,
+            _ => unreachable!("only a boolean row is a toggle"),
+        }
+    }
+
+    /// The mode the Outbound row chose.
+    fn outbound(self) -> crate::egress::Mode {
+        match self {
+            Self::Outbound(mode) => mode,
+            _ => unreachable!("only the Outbound row chooses a mode"),
+        }
+    }
+
+    /// A detector row's TTL: `None` is Off.
+    fn detector_ttl(self) -> Option<i64> {
+        match self {
+            Self::Detector(ttl) => ttl,
+            _ => unreachable!("only a detector row has a TTL"),
+        }
+    }
+}
+
 /// The popup opened by the Dashboard: editing a category default (cycles
 /// between Allowed (0) and Blocked (1), mirroring Bot settings' category
 /// popup before it moved here), entering a country code to add to the geo
@@ -334,7 +404,9 @@ enum Popup {
     /// with each of [`PROTECTION_TTL_CHOICES`]' TTLs. A popup rather than a
     /// bare Space-toggle so the TTL is visible and settable at the same
     /// time, and because enabling a detector that adds firewall rules on
-    /// its own deserves a deliberate confirmation.
+    /// its own deserves a deliberate confirmation. `selected` is the
+    /// cursor row in [`protection_options`]; what that row means for this
+    /// row kind is [`ProtectionChoice`].
     Protection {
         row: ProtectionRow,
         selected: usize,
@@ -395,6 +467,19 @@ enum Confirm {
     AutoContain,
 }
 
+/// One country whose address ranges have been downloaded, as
+/// `Db::list_fetched_countries` returns it — named here so the panel's
+/// code reads by field instead of by tuple position. The fetch time is
+/// kept with the row but not shown on this panel.
+#[derive(Debug)]
+struct FetchedCountry {
+    country_code: String,
+    /// How many address ranges are stored for the country.
+    range_count: i64,
+    /// When the ranges were last downloaded.
+    _last_fetched_at: i64,
+}
+
 #[derive(Debug, Default)]
 pub struct Dashboard {
     /// Which firewall backends this host has, as `App` found at start-up;
@@ -412,7 +497,7 @@ pub struct Dashboard {
     /// the host still lets in from the internet besides recent SSH logins.
     trusted_addresses: usize,
     selected_countries: Vec<String>,
-    fetched_countries: Vec<(String, i64, i64)>,
+    fetched_countries: Vec<FetchedCountry>,
     countries_state: ListState,
     /// Googlebot, Bingbot and GPTBot's published ranges: what each holds
     /// and when it was fetched. Enter downloads one.
@@ -532,7 +617,17 @@ impl Dashboard {
         self.geo_mode = db.get_geo_mode()?;
         self.trusted_addresses = db.list_trusted_addresses()?.len();
         self.selected_countries = db.list_selected_countries()?;
-        self.fetched_countries = db.list_fetched_countries()?;
+        self.fetched_countries = db
+            .list_fetched_countries()?
+            .into_iter()
+            .map(
+                |(country_code, range_count, last_fetched_at)| FetchedCountry {
+                    country_code,
+                    range_count,
+                    _last_fetched_at: last_fetched_at,
+                },
+            )
+            .collect();
         self.detectors = Detector::ALL
             .into_iter()
             .map(|d| Ok((d, (d.is_enabled(db)?, d.ttl_days(db)?))))
@@ -623,8 +718,8 @@ impl Dashboard {
     fn range_count(&self, country_code: &str) -> Option<i64> {
         self.fetched_countries
             .iter()
-            .find(|(cc, _, _)| cc == country_code)
-            .map(|(_, count, _)| *count)
+            .find(|c| c.country_code == country_code)
+            .map(|c| c.range_count)
     }
 
     fn category_default(&self, category: Category) -> Policy {
@@ -755,7 +850,7 @@ impl Dashboard {
                          reason; a client of your own goes through once trusted.",
                     )
                     .para("Enter switches it. It applies to every site, in the web server.")
-                    .takes_effect(false),
+                    .firewall_takes_effect(false),
                 _ => Explanation::new("Old browsers")
                     .para(
                         "Blocks the user agents of browsers too old for anyone to still run: \
@@ -773,7 +868,7 @@ impl Dashboard {
                          sends Opera/9.80. Off by default for that reason.",
                     )
                     .para("Enter switches it. It applies to every site, in the web server.")
-                    .takes_effect(false),
+                    .firewall_takes_effect(false),
             },
             Focus::Countries => match self.countries_state.selected().unwrap_or(0) {
                 0 => self.explain_geo_mode(),
@@ -819,7 +914,7 @@ impl Dashboard {
                 "Let's Encrypt is the one bot still allowed, so certificates keep renewing. \
                  Turning this off brings back the categories as they were.",
             )
-            .takes_effect(false)
+            .firewall_takes_effect(false)
     }
 
     fn explain_category(&self, category: Category) -> Explanation {
@@ -863,7 +958,7 @@ impl Dashboard {
                  is still kept out."
             ));
         }
-        explanation.takes_effect(self.auto_apply_firewall)
+        explanation.firewall_takes_effect(self.auto_apply_firewall)
     }
 
     fn explain_geo_mode(&self) -> Explanation {
@@ -911,7 +1006,7 @@ impl Dashboard {
                 "Enter adds a country by its two-letter code, and downloads its address \
                  ranges. m changes the mode; Delete removes the selected country.",
             )
-            .takes_effect(self.auto_apply_firewall)
+            .firewall_takes_effect(self.auto_apply_firewall)
     }
 
     fn explain_country(&self, country: &str) -> Explanation {
@@ -930,7 +1025,7 @@ impl Dashboard {
             .para(effect)
             .now(ranges)
             .para("Delete or Backspace removes it from the list; m changes what the list means.")
-            .takes_effect(self.auto_apply_firewall)
+            .firewall_takes_effect(self.auto_apply_firewall)
     }
 
     fn explain_crawler(&self, source: &crate::ipranges::CrawlerSource) -> Explanation {
@@ -965,7 +1060,7 @@ impl Dashboard {
                 "Enter downloads them again. The lists are also updated every week by the \
                  schedule.",
             )
-            .takes_effect(self.auto_apply_firewall)
+            .firewall_takes_effect(self.auto_apply_firewall)
     }
 
     fn explain_protection(&self, row: ProtectionRow) -> Explanation {
@@ -1002,7 +1097,7 @@ impl Dashboard {
                          Each block records the log line behind it, on the Blocks screen. \
                          Space switches it; Enter also sets for how long it blocks.",
                     )
-                    .takes_effect(self.auto_apply_firewall)
+                    .firewall_takes_effect(self.auto_apply_firewall)
             }
             ProtectionRow::AppProbePaths => Explanation::new(label)
                 .para(
@@ -1026,7 +1121,7 @@ impl Dashboard {
                      another server, counts as running every application. `stop-bots \
                      list-probe-paths` shows each path and why it counts here or not.",
                 )
-                .takes_effect(self.auto_apply_firewall),
+                .firewall_takes_effect(self.auto_apply_firewall),
             ProtectionRow::Feed(i) => {
                 let Some(source) = self.reputation.get(i) else {
                     return Explanation::new(label);
@@ -1054,7 +1149,7 @@ impl Dashboard {
                 }
                 explanation
                     .para("Space switches it. It is downloaded again every week.")
-                    .takes_effect(self.auto_apply_firewall)
+                    .firewall_takes_effect(self.auto_apply_firewall)
             }
             ProtectionRow::HostingProviders => self.explain_hosting_providers(label),
             ProtectionRow::RepeatOffenders => {
@@ -1082,7 +1177,7 @@ impl Dashboard {
                          history. Unblocking an address by hand forgets its offences. The Blocks \
                          screen shows which offence each block is.",
                     )
-                    .takes_effect(self.auto_apply_firewall)
+                    .firewall_takes_effect(self.auto_apply_firewall)
             }
             ProtectionRow::AutoApplyFirewall => Explanation::new(label)
                 .para(
@@ -1136,7 +1231,7 @@ impl Dashboard {
                      (Feodo Tracker is the one to start with) and containment are listed under \
                      it once it is on.",
                 )
-                .takes_effect(self.auto_apply_firewall),
+                .firewall_takes_effect(self.auto_apply_firewall),
             ProtectionRow::EgressFeed(i) => {
                 let Some(feed) = self.egress_feeds.get(i) else {
                     return Explanation::new(label);
@@ -1169,7 +1264,7 @@ impl Dashboard {
                         ),
                     })
                     .para("Space switches it. It is downloaded again every day.")
-                    .takes_effect(self.auto_apply_firewall)
+                    .firewall_takes_effect(self.auto_apply_firewall)
             }
             ProtectionRow::AutoContain => Explanation::new(label)
                 .para(
@@ -1227,7 +1322,7 @@ impl Dashboard {
                  downloads what is new. AWS, Google Cloud and DigitalOcean are feeds of \
                  their own, above. Downloaded again every week.",
             )
-            .takes_effect(self.auto_apply_firewall)
+            .firewall_takes_effect(self.auto_apply_firewall)
     }
 
     pub fn render(
@@ -2230,19 +2325,25 @@ impl Dashboard {
             self.cycle_outbound(db, message)?;
             return Ok(KeyOutcome::Mutated);
         }
-        let selected = if self.protection_enabled(row) {
-            0
-        } else if !row.is_detector() {
-            1
+        let choice = if row.is_detector() {
+            if self.protection_enabled(row) {
+                ProtectionChoice::Detector(None)
+            } else {
+                // A TTL set outside the offered choices (via the CLI)
+                // lands on the first choice, as the popup does.
+                let ttl = self.protection_ttl_days(row);
+                ProtectionChoice::Detector(Some(
+                    PROTECTION_TTL_CHOICES
+                        .iter()
+                        .find(|choice| **choice == ttl)
+                        .copied()
+                        .unwrap_or(PROTECTION_TTL_CHOICES[0]),
+                ))
+            }
         } else {
-            let ttl = self.protection_ttl_days(row);
-            PROTECTION_TTL_CHOICES
-                .iter()
-                .position(|choice| *choice == ttl)
-                .map(|i| i + 1)
-                .unwrap_or(1)
+            ProtectionChoice::Toggle(!self.protection_enabled(row))
         };
-        self.commit_protection(db, row, selected, message)
+        self.commit_protection(db, row, choice, message)
     }
 
     /// Opens the edit popup for the focused "Automatic blocking" row,
@@ -2289,32 +2390,28 @@ impl Dashboard {
         self.popup = Some(Popup::Protection { row, selected });
     }
 
-    /// Persists a confirmed "Automatic blocking" popup. Option 0 disables
-    /// the detector and leaves its TTL alone (so re-enabling restores what
-    /// was there rather than resetting it); any other option enables it and
-    /// writes that TTL.
+    /// Persists a confirmed "Automatic blocking" popup. A detector chosen
+    /// Off leaves its TTL alone (so re-enabling restores what was there
+    /// rather than resetting it); chosen On with a TTL, it writes that TTL.
     fn commit_protection(
         &mut self,
         db: &Db,
         row: ProtectionRow,
-        selected: usize,
+        choice: ProtectionChoice,
         message: &mut Option<String>,
     ) -> Result<KeyOutcome> {
         if let ProtectionRow::Feed(i) = row {
-            return self.commit_feed(db, i, selected == 1, message);
+            return self.commit_feed(db, i, choice.toggle(), message);
         }
         if row == ProtectionRow::Outbound {
-            let mode = crate::egress::Mode::ALL
-                .get(selected)
-                .copied()
-                .unwrap_or_default();
+            let mode = choice.outbound();
             while self.egress_mode != mode {
                 self.cycle_outbound(db, message)?;
             }
             return Ok(KeyOutcome::Mutated);
         }
         if let ProtectionRow::EgressFeed(i) = row {
-            if self.protection_enabled(row) == (selected == 1) {
+            if self.protection_enabled(row) == choice.toggle() {
                 return Ok(KeyOutcome::Consumed);
             }
             return Ok(if self.toggle_egress_feed(db, i, message)? {
@@ -2324,18 +2421,18 @@ impl Dashboard {
             });
         }
         if row == ProtectionRow::AutoContain {
-            if selected == 1 && !self.auto_contain {
+            if choice.toggle() && !self.auto_contain {
                 self.popup = Some(Popup::Confirm {
                     what: Confirm::AutoContain,
                     selected: 0,
                 });
                 return Ok(KeyOutcome::Consumed);
             }
-            return self.commit_auto_contain(db, selected == 1, message);
+            return self.commit_auto_contain(db, choice.toggle(), message);
         }
 
         if row == ProtectionRow::LockoutCheck {
-            if selected == 0 {
+            if !choice.toggle() {
                 // Off only once asked: see `Popup::NoLogins`.
                 self.popup = Some(Popup::NoLogins {
                     preview: None,
@@ -2353,7 +2450,7 @@ impl Dashboard {
             return Ok(KeyOutcome::Mutated);
         }
         if row == ProtectionRow::AutoApplyFirewall {
-            let on = selected == 1;
+            let on = choice.toggle();
             if on && !self.auto_apply_firewall {
                 self.popup = Some(Popup::Confirm {
                     what: Confirm::AutoApplyFirewall,
@@ -2364,7 +2461,7 @@ impl Dashboard {
             return self.commit_auto_apply_firewall(db, on, message);
         }
         if row == ProtectionRow::RepeatOffenders {
-            let on = selected == 1;
+            let on = choice.toggle();
             crate::protection::set_repeat_escalation(db, on)?;
             self.repeat_offenders = on;
             self.repeat_offenders_new = false;
@@ -2381,7 +2478,7 @@ impl Dashboard {
             return Ok(KeyOutcome::Mutated);
         }
         if row == ProtectionRow::AppProbePaths {
-            let on = selected == 1;
+            let on = choice.toggle();
             crate::protection::set_app_probe_paths(db, on)?;
             self.app_probe_paths = on;
             self.app_probe_paths_new = false;
@@ -2401,15 +2498,11 @@ impl Dashboard {
             unreachable!("feeds are committed by commit_feed, hosting providers by their popup")
         };
         let label = self.protection_label(row);
-        if selected == 0 {
+        let Some(ttl) = choice.detector_ttl() else {
             detector.set_enabled(db, false)?;
             *message = Some(format!("{label} detection off"));
             return Ok(KeyOutcome::Mutated);
-        }
-        let ttl = PROTECTION_TTL_CHOICES
-            .get(selected - 1)
-            .copied()
-            .unwrap_or(PROTECTION_TTL_CHOICES[0]);
+        };
         detector.set_enabled(db, true)?;
         detector.set_ttl_days(db, ttl)?;
         *message = Some(format!("{label} detection on, blocking for {ttl} day(s)"));
@@ -2847,7 +2940,7 @@ impl Dashboard {
                             *message = Some(format!("{} is already selected", cc.to_uppercase()));
                             return Ok(KeyOutcome::Consumed);
                         }
-                        if self.fetched_countries.iter().any(|(c, _, _)| c == &cc) {
+                        if self.fetched_countries.iter().any(|c| c.country_code == cc) {
                             db.set_country_selected(&cc, true)?;
                             let verb = match self.geo_mode {
                                 GeoMode::Blocklist => "Blocked",
@@ -2901,7 +2994,8 @@ impl Dashboard {
             KeyCode::Enter | KeyCode::Char(' ') => {
                 let (row, selected) = (*row, *selected);
                 self.popup = None;
-                self.commit_protection(db, row, selected, message)
+                let choice = ProtectionChoice::from_index(row, selected);
+                self.commit_protection(db, row, choice, message)
             }
             _ => Ok(KeyOutcome::Consumed),
         }
@@ -3577,12 +3671,10 @@ impl Dashboard {
         });
     }
 
-    /// Handles Enter/Space on the Countries list: opens the add-country
-    /// input popup on row 0, or directly unblocks the selected country
-    /// (see this module's doc comment for why that's a direct action rather
-    /// than a popup).
-    /// Enter on the Geo list: the add row opens the code popup, and a
-    /// country row says which key removes it.
+    /// Enter/Space on the Countries list: the add row opens the code
+    /// input popup, and a country row only says which key removes it —
+    /// the removal itself is Delete or Backspace (see this module's doc
+    /// comment for why that's a direct action rather than a popup).
     fn activate_country_row(&mut self, message: &mut Option<String>) -> KeyOutcome {
         match self.countries_state.selected() {
             Some(0) => {
@@ -3717,17 +3809,6 @@ fn policy_tag(policy: Policy) -> Span<'static> {
     }
 }
 
-/// Renders one line of the "Scheduled tasks" panel: the job's label, when
-/// it last ran (or "never"), and its last outcome — or, if it's currently
-/// running in the background (`running`) or due but not yet started, that
-/// instead (the outcome shown would otherwise be stale the moment a job
-/// becomes due again, misleadingly implying nothing's changed since).
-/// The width of the longest of `lines`, for sizing a popup to hold them.
-///
-/// Popups used to carry hardcoded widths, which is fine right up until
-/// someone edits the text inside one — and then the thing that gets cut
-/// off is a key hint or a validation message, i.e. the part that was
-/// there to be read.
 /// [`Popup::NoLogins`]: why it asks, then the two answers. `applying` when
 /// it stands in front of an apply's preview, rather than the Dashboard
 /// row; `catch_all` is the rule that would block whoever connects next.
@@ -3910,6 +3991,12 @@ fn render_confirm_apply(
     frame.render_widget(Paragraph::new(Line::from(keys).fg(theme.dim())), hint);
 }
 
+/// The width of the longest of `lines`, for sizing a popup to hold them.
+///
+/// Popups used to carry hardcoded widths, which is fine right up until
+/// someone edits the text inside one — and then the thing that gets cut
+/// off is a key hint or a validation message, i.e. the part that was
+/// there to be read.
 fn widest_line(lines: &[Line<'_>]) -> u16 {
     lines
         .iter()
@@ -3922,6 +4009,11 @@ fn widest_line(lines: &[Line<'_>]) -> u16 {
 /// one that matters; the one before it is context.
 const LOG_HEIGHT: u16 = 4;
 
+/// Renders one line of the "Scheduled tasks" panel: the job's label, when
+/// it last ran (or "never"), and its last outcome — or, if it's currently
+/// running in the background (`running`) or due but not yet started, that
+/// instead (the outcome shown would otherwise be stale the moment a job
+/// becomes due again, misleadingly implying nothing's changed since).
 fn cron_status_line(status: &crate::cron::JobStatus, running: bool, theme: Theme) -> Line<'static> {
     let last_run = match status.last_run {
         Some(t) => crate::present::ago(t),
@@ -5063,7 +5155,12 @@ mod tests {
         let mut message = None;
 
         dashboard
-            .commit_protection(&db, ProtectionRow::AutoApplyFirewall, 1, &mut message)
+            .commit_protection(
+                &db,
+                ProtectionRow::AutoApplyFirewall,
+                ProtectionChoice::Toggle(true),
+                &mut message,
+            )
             .unwrap();
         assert!(
             !db.get_auto_apply_firewall().unwrap(),
@@ -5092,7 +5189,12 @@ mod tests {
         );
 
         dashboard
-            .commit_protection(&db, ProtectionRow::AutoApplyFirewall, 0, &mut message)
+            .commit_protection(
+                &db,
+                ProtectionRow::AutoApplyFirewall,
+                ProtectionChoice::Toggle(false),
+                &mut message,
+            )
             .unwrap();
         assert!(!db.get_auto_apply_firewall().unwrap());
         assert!(dashboard.popup.is_none(), "{:?}", dashboard.popup);
@@ -5335,7 +5437,12 @@ mod tests {
         let mut message = None;
 
         let outcome = dashboard
-            .commit_protection(&db, ProtectionRow::LockoutCheck, 0, &mut message)
+            .commit_protection(
+                &db,
+                ProtectionRow::LockoutCheck,
+                ProtectionChoice::Toggle(false),
+                &mut message,
+            )
             .unwrap();
 
         assert_eq!(outcome, KeyOutcome::Consumed);
@@ -5351,7 +5458,12 @@ mod tests {
         assert!(!db.get_ssh_lockout_check().unwrap(), "{message:?}");
 
         dashboard
-            .commit_protection(&db, ProtectionRow::LockoutCheck, 1, &mut message)
+            .commit_protection(
+                &db,
+                ProtectionRow::LockoutCheck,
+                ProtectionChoice::Toggle(true),
+                &mut message,
+            )
             .unwrap();
         assert!(db.get_ssh_lockout_check().unwrap(), "{message:?}");
     }
@@ -5918,7 +6030,12 @@ mod tests {
 
         let mut message = None;
         dashboard
-            .commit_protection(&db, ProtectionRow::RepeatOffenders, 0, &mut message)
+            .commit_protection(
+                &db,
+                ProtectionRow::RepeatOffenders,
+                ProtectionChoice::Toggle(false),
+                &mut message,
+            )
             .unwrap();
 
         assert!(!crate::protection::repeat_escalation(&db).unwrap());
@@ -5944,7 +6061,7 @@ mod tests {
 
         let mut message = None;
         dashboard
-            .commit_protection(&db, row, 1, &mut message)
+            .commit_protection(&db, row, ProtectionChoice::Toggle(true), &mut message)
             .unwrap();
 
         assert!(crate::protection::app_probe_paths(&db).unwrap());

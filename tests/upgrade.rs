@@ -32,7 +32,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use stop_bots::db::{Category, Db, FirewallAction, Policy};
+use stop_bots::db::{BlockResponse, Category, Db, FirewallAction, GeoMode, Policy};
 use stop_bots::protection::Detector;
 mod common;
 use common::stop_bots_bin;
@@ -218,103 +218,85 @@ fn every_setting_a_release_changed_reads_back_the_same() {
         let sites = db.list_sites().unwrap();
         assert_eq!(sites.len(), 1, "{release}: sites were {sites:?}");
         let site = sites[0].id;
-        let checks: Vec<(&str, String, &str)> = vec![
-            (
-                "search engines, host-wide",
-                format!(
-                    "{:?}",
-                    db.get_stored_category_default(Category::Search).unwrap()
-                ),
-                "Blocked",
-            ),
-            (
-                "AI crawlers on example.com",
-                format!(
-                    "{:?}",
-                    db.get_site_category_override(site, Category::Ai).unwrap()
-                ),
-                "Some(Allowed)",
-            ),
-            (
-                "web scanners",
-                Detector::WebScanners.is_enabled(&db).unwrap().to_string(),
-                "false",
-            ),
-            (
-                "fetches no assets",
-                Detector::AssetRatio.is_enabled(&db).unwrap().to_string(),
-                "true",
-            ),
-            (
-                "probe paths TTL",
-                Detector::ProbePaths.ttl_days(&db).unwrap().to_string(),
-                "9",
-            ),
-            (
-                "SSH scanners threshold",
-                format!("{:?}", Detector::SshScanners.threshold(&db).unwrap()),
-                "Some(7)",
-            ),
-            (
-                "SSH scanners window",
-                Detector::SshScanners.window_hours(&db).unwrap().to_string(),
-                "48",
-            ),
-            (
-                "geo mode",
-                format!("{:?}", db.get_geo_mode().unwrap()),
-                "Allowlist",
-            ),
-            (
-                "countries",
-                db.list_selected_countries().unwrap().join(","),
-                "hr",
-            ),
-            (
-                "trusted addresses",
-                db.list_trusted_addresses().unwrap().join(","),
-                "192.0.2.10",
-            ),
-            (
-                "trusted user agents",
-                db.list_trusted_user_agents().unwrap().join(","),
-                "UptimeRobot",
-            ),
-            (
-                "block response",
-                format!("{:?}", db.get_block_response().unwrap()),
-                "Gone",
-            ),
-            (
-                "robots.txt",
-                db.get_serve_robots_txt().unwrap().to_string(),
-                "true",
-            ),
-            (
-                "rate limiting",
-                db.get_rate_limit_enabled().unwrap().to_string(),
-                "true",
-            ),
-            ("rate", db.get_rate_limit_rps().unwrap().to_string(), "7"),
-            (
-                "burst",
-                db.get_rate_limit_burst().unwrap().to_string(),
-                "11",
-            ),
-            (
-                "example.com's request rules",
-                db.site_request_rules(site).unwrap().join(","),
-                "http_1x",
-            ),
-            (
-                "example.com's exempt paths",
-                db.site_path_exemptions(site).unwrap().join(","),
-                "/blog/",
-            ),
-        ];
-        for (what, got, want) in checks {
-            assert_eq!(got, want, "{release}: {what}");
-        }
+        // Each setting is compared as a typed value, not as its debug
+        // spelling ("Some(7)", "false"): a formatting-only change in a
+        // Debug impl must not read as an upgrade regression here. The
+        // order follows `scripts/upgrade-fixture.sh`, which changed them.
+        assert_eq!(
+            db.get_stored_category_default(Category::Search).unwrap(),
+            Policy::Blocked,
+            "{release}: search engines, host-wide"
+        );
+        assert_eq!(
+            db.get_site_category_override(site, Category::Ai).unwrap(),
+            Some(Policy::Allowed),
+            "{release}: AI crawlers on example.com"
+        );
+        assert!(
+            !Detector::WebScanners.is_enabled(&db).unwrap(),
+            "{release}: web scanners"
+        );
+        assert!(
+            Detector::AssetRatio.is_enabled(&db).unwrap(),
+            "{release}: fetches no assets"
+        );
+        assert_eq!(
+            Detector::ProbePaths.ttl_days(&db).unwrap(),
+            9,
+            "{release}: probe paths TTL"
+        );
+        assert_eq!(
+            Detector::SshScanners.threshold(&db).unwrap(),
+            Some(7),
+            "{release}: SSH scanners threshold"
+        );
+        assert_eq!(
+            Detector::SshScanners.window_hours(&db).unwrap(),
+            48,
+            "{release}: SSH scanners window"
+        );
+        assert_eq!(
+            db.get_geo_mode().unwrap(),
+            GeoMode::Allowlist,
+            "{release}: geo mode"
+        );
+        assert_eq!(
+            db.list_selected_countries().unwrap(),
+            ["hr"],
+            "{release}: countries"
+        );
+        assert_eq!(
+            db.list_trusted_addresses().unwrap(),
+            ["192.0.2.10"],
+            "{release}: trusted addresses"
+        );
+        assert_eq!(
+            db.list_trusted_user_agents().unwrap(),
+            ["UptimeRobot"],
+            "{release}: trusted user agents"
+        );
+        assert_eq!(
+            db.get_block_response().unwrap(),
+            BlockResponse::Gone,
+            "{release}: block response"
+        );
+        assert!(db.get_serve_robots_txt().unwrap(), "{release}: robots.txt");
+        assert!(
+            db.get_rate_limit_enabled().unwrap(),
+            "{release}: rate limiting"
+        );
+        assert_eq!(db.get_rate_limit_rps().unwrap(), 7, "{release}: rate");
+        assert_eq!(db.get_rate_limit_burst().unwrap(), 11, "{release}: burst");
+        assert_eq!(
+            db.site_request_rules(site).unwrap(),
+            ["http_1x"],
+            "{release}: example.com's request rules"
+        );
+        assert_eq!(
+            db.site_path_exemptions(site).unwrap(),
+            ["/blog/"],
+            "{release}: example.com's exempt paths"
+        );
         // Not a setting that was changed, but one an upgrade could flip:
         // the category nobody touched keeps its stored default.
         assert_eq!(

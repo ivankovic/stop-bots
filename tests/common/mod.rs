@@ -281,6 +281,10 @@ pub fn copy_dir_all(src: &Path, dst: &Path) {
 /// open for writing hands that descriptor to its child, so running the
 /// script fails with "Text file busy" one time in a few.
 pub fn write_script(path: &Path, body: &str) {
+    // `sh -c` takes the command string and then assigns the remaining
+    // arguments to $0, $1, ... in order: here $0 is the throwaway name
+    // "sh", $1 is the path to write and $2 is the script body, which is
+    // what the printf below reads.
     let status = std::process::Command::new("sh")
         .arg("-c")
         .arg(r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#)

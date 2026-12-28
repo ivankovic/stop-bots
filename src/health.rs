@@ -53,6 +53,7 @@ use anyhow::Result;
 
 use crate::db::{Db, FirewallAction, FirewallRule, ACME_HTTP_PORT};
 use crate::firewall::{self, FirewallBackend};
+use crate::logtime::CivilTime;
 use crate::webserver;
 
 /// How much a check wants the operator's attention.
@@ -1623,32 +1624,19 @@ fn scheduled_render(db: &Db) -> Result<Option<i64>> {
 /// zone needs a database this does not carry, and an unlabelled time an
 /// admin misreads by an hour is worse than one they have to convert.
 ///
-/// The arithmetic is Howard Hinnant's `civil_from_days`, which shifts the
-/// epoch to 0000-03-01 so that a leap day falls at the end of a cycle
-/// rather than inside one — after that shift the month lengths repeat on
-/// a fixed pattern and no case needs special-casing. `div_euclid`/
-/// `rem_euclid` rather than `/` and `%` so that a pre-1970 (negative)
-/// timestamp floors instead of truncating toward zero.
+/// The calendar arithmetic is [`crate::logtime::civil`]'s — Howard
+/// Hinnant's `civil_from_days`, with `div_euclid`/`rem_euclid` so that a
+/// pre-1970 (negative) timestamp floors instead of truncating toward
+/// zero; this only formats what it returns.
 pub fn format_utc(secs: i64) -> String {
-    let days = secs.div_euclid(86_400);
-    let seconds_into_day = secs.rem_euclid(86_400);
-    let (hour, minute) = (seconds_into_day / 3_600, (seconds_into_day % 3_600) / 60);
-
-    let shifted = days + 719_468;
-    let era = shifted.div_euclid(146_097);
-    let day_of_era = shifted.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_shifted = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_shifted + 2) / 5 + 1;
-    let month = if month_shifted < 10 {
-        month_shifted + 3
-    } else {
-        month_shifted - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-
+    let CivilTime {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        ..
+    } = crate::logtime::civil(secs);
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
 }
 
@@ -2070,10 +2058,10 @@ fn access_log_format(probe: &Probe) -> Check {
     }
 }
 
-/// Fewer parsed lines than this say too little about a log to call its
-/// format blind to user agents: a host that has served three health checks
-/// with no user agent has not shown anything.
-const ACCESS_LOG_MIN_FOR_USER_AGENTS: usize = 20;
+/// Fewer parsed lines than this say too little about a log to judge what
+/// it records: a host that has served three health checks has not shown
+/// whether its lines name a user agent or a site.
+const ACCESS_LOG_MIN_SAMPLE_LINES: usize = 20;
 
 /// Whether the access log records the user agent, when it plainly does
 /// not: not one of many parsed lines names one. Every bot list's pattern,
@@ -2084,7 +2072,7 @@ const ACCESS_LOG_MIN_FOR_USER_AGENTS: usize = 20;
 fn access_log_user_agents(probe: &Probe) -> Option<Check> {
     let (_, parsed) = probe.access_log_lines?;
     let named = probe.access_log_user_agents?;
-    if parsed < ACCESS_LOG_MIN_FOR_USER_AGENTS || named > 0 {
+    if parsed < ACCESS_LOG_MIN_SAMPLE_LINES || named > 0 {
         return None;
     }
     Some(Check {
@@ -2127,7 +2115,7 @@ fn access_log_user_agents(probe: &Probe) -> Option<Check> {
 fn access_log_sites(probe: &Probe, sites: usize) -> Option<Check> {
     let (_, parsed) = probe.access_log_lines?;
     let named = probe.access_log_hosts?;
-    if sites < 2 || parsed < ACCESS_LOG_MIN_FOR_USER_AGENTS || named > 0 {
+    if sites < 2 || parsed < ACCESS_LOG_MIN_SAMPLE_LINES || named > 0 {
         return None;
     }
     let fix = match probe.web_server {
@@ -2694,34 +2682,34 @@ fn log_sources(probe: &Probe) -> Check {
             "could not check the log sources".to_string(),
             None,
         )
-    } else if let (true, true, Some(file)) = (
-        missing.is_empty(),
-        unopened.is_empty(),
-        &probe.ssh_log_forgeable,
-    ) {
-        (
-            Level::Warn,
-            format!(
-                "the SSH log is read from {file}, which any local user can write lines \
-                 into with `logger`: a forged login puts an address ahead of every block \
-                 for a week, and forged failures get one blocked. The journal is readable \
-                 here and takes only what sshd's own unit wrote"
-            ),
-            Some("stop-bots set-log-paths --ssh-log journal".to_string()),
-        )
     } else if missing.is_empty() && unopened.is_empty() {
-        let also = match config_logs {
-            [] => String::new(),
-            logs => format!(
-                ", and the {} other access log(s) the config names: {}",
-                logs.len(),
-                logs.iter()
-                    .map(|log| log.path.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        };
-        (Level::Ok, format!("both readable{also}"), None)
+        // Every log the detectors read could be opened; what is left to
+        // ask is whether the SSH log is one any local user can write into.
+        if let Some(file) = &probe.ssh_log_forgeable {
+            (
+                Level::Warn,
+                format!(
+                    "the SSH log is read from {file}, which any local user can write lines \
+                     into with `logger`: a forged login puts an address ahead of every block \
+                     for a week, and forged failures get one blocked. The journal is readable \
+                     here and takes only what sshd's own unit wrote"
+                ),
+                Some("stop-bots set-log-paths --ssh-log journal".to_string()),
+            )
+        } else {
+            let also = match config_logs {
+                [] => String::new(),
+                logs => format!(
+                    ", and the {} other access log(s) the config names: {}",
+                    logs.len(),
+                    logs.iter()
+                        .map(|log| log.path.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            (Level::Ok, format!("both readable{also}"), None)
+        }
     } else if missing.is_empty() {
         (
             Level::Warn,

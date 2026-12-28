@@ -243,6 +243,12 @@ impl Hosted {
     /// when that cannot be told, because no site is known or one is named
     /// by a regular expression. NGINX's wildcards are matched, `*.example.com`,
     /// `.example.com` and `www.example.*`.
+    ///
+    /// Deliberately richer than the exact match [`Self::for_site`] does
+    /// for [`Self::app_request`] and [`Self::app_login`]: this answers
+    /// "which site is this host", where an unsure answer must be visible
+    /// as `None` rather than guessed, so wildcards are resolved and a
+    /// regex-named site makes the answer uncertain.
     pub fn serves(&self, host: &str) -> Option<bool> {
         if self.sites.is_empty() {
             return None;
@@ -284,6 +290,14 @@ impl Hosted {
 
     /// `test` of the application behind the site `hosts` names, or of any
     /// application here when they name none.
+    ///
+    /// Deliberately exact, unlike [`Self::serves`]: a host is compared
+    /// against the site names as written, ignoring case, with no wildcard
+    /// or regex resolution. A request whose host reaches a site only
+    /// through a wildcard (`*.example.com`) or a regex therefore names no
+    /// site here and falls into the any-application branch, like a
+    /// request that names none — erring towards excusing a real client's
+    /// own requests rather than towards blocking them.
     fn for_site<'a>(
         &self,
         hosts: impl IntoIterator<Item = &'a str>,

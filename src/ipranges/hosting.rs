@@ -334,7 +334,12 @@ pub struct AsnRanges {
 
 /// One range as numbers: whether it is IPv6, its first and its last
 /// address.
-type NumericRange = (bool, u128, u128);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct NumericRange {
+    is_v6: bool,
+    first: u128,
+    last: u128,
+}
 
 /// Every ASN's ranges in an ip2asn table, keyed by AS number. Lines that
 /// do not parse are skipped: one bad line costs that line.
@@ -354,13 +359,19 @@ pub fn parse(text: &str) -> BTreeMap<u32, AsnRanges> {
             continue;
         };
         let range = match (start.trim().parse(), end.trim().parse()) {
-            (Ok(IpAddr::V4(s)), Ok(IpAddr::V4(e))) => {
-                (false, u32::from(s).into(), u32::from(e).into())
-            }
-            (Ok(IpAddr::V6(s)), Ok(IpAddr::V6(e))) => (true, u128::from(s), u128::from(e)),
+            (Ok(IpAddr::V4(s)), Ok(IpAddr::V4(e))) => NumericRange {
+                is_v6: false,
+                first: u32::from(s).into(),
+                last: u32::from(e).into(),
+            },
+            (Ok(IpAddr::V6(s)), Ok(IpAddr::V6(e))) => NumericRange {
+                is_v6: true,
+                first: u128::from(s),
+                last: u128::from(e),
+            },
             _ => continue,
         };
-        if range.1 > range.2 || asn == 0 {
+        if range.first > range.last || asn == 0 {
             continue;
         }
         let entry = ranges.entry(asn).or_default();
@@ -375,28 +386,29 @@ pub fn parse(text: &str) -> BTreeMap<u32, AsnRanges> {
         .map(|(asn, (description, mut spans))| {
             spans.sort_unstable();
             let mut merged: Vec<NumericRange> = Vec::new();
-            for (v6, start, end) in spans {
+            for span in spans {
                 match merged.last_mut() {
-                    Some((last_v6, _, last_end))
-                        if *last_v6 == v6 && start <= last_end.saturating_add(1) =>
+                    Some(last)
+                        if last.is_v6 == span.is_v6
+                            && span.first <= last.last.saturating_add(1) =>
                     {
-                        *last_end = (*last_end).max(end);
+                        last.last = last.last.max(span.last);
                     }
-                    _ => merged.push((v6, start, end)),
+                    _ => merged.push(span),
                 }
             }
             let cidrs = merged
                 .into_iter()
-                .flat_map(|(v6, start, end)| {
-                    let (start, end) = if v6 {
+                .flat_map(|span| {
+                    let (start, end) = if span.is_v6 {
                         (
-                            IpAddr::V6(Ipv6Addr::from(start)),
-                            IpAddr::V6(Ipv6Addr::from(end)),
+                            IpAddr::V6(Ipv6Addr::from(span.first)),
+                            IpAddr::V6(Ipv6Addr::from(span.last)),
                         )
                     } else {
                         (
-                            IpAddr::V4(Ipv4Addr::from(start as u32)),
-                            IpAddr::V4(Ipv4Addr::from(end as u32)),
+                            IpAddr::V4(Ipv4Addr::from(span.first as u32)),
+                            IpAddr::V4(Ipv4Addr::from(span.last as u32)),
                         )
                     };
                     range_to_cidrs(start, end).unwrap_or_default()

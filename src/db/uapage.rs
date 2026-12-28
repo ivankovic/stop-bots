@@ -32,8 +32,11 @@ use super::{Db, UserAgentStat};
 
 impl Db {
     /// Up to `limit` user agents, most-seen first, skipping the first
-    /// `offset`, each with its row id — the handle a console URL names it
-    /// by, so that the string itself never goes into one.
+    /// `offset`, each with its row id — now purely informational, like
+    /// `Bot`'s `source_id`: the web console (since removed) named a row by
+    /// it in its URLs, so the client-chosen string never went into one,
+    /// and the TUI keys its rows by the string instead. The id stays in
+    /// the tuple only because dropping it would mean changing that caller.
     ///
     /// Ties are broken by row id, which keeps the order total, so page two
     /// starts exactly where page one stopped.

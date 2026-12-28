@@ -178,14 +178,16 @@ pub fn loaded_entries(rules: &[FirewallRule], now: i64) -> usize {
 
 /// The restore fragment for one family: our chain, emptied and refilled.
 ///
-/// The established/related and loopback accepts come first, before any
-/// user rule, so that a catch-all Block cannot cut existing connections or
-/// local traffic. `head` is what else goes before them for this family.
+/// The established/related and loopback accepts come ahead of every user
+/// rule, so that a catch-all Block cannot cut existing connections or
+/// local traffic; the outbound rules, when there are any, come ahead of
+/// even those. `pre_user_rules` is this family's own extra accepts,
+/// placed after the two accepts and before the user rules.
 fn fragment(
     out: &mut String,
     restore: &str,
     delimiter: &str,
-    head: &[&str],
+    pre_user_rules: &[&str],
     lines: &[String],
     egress: Option<&[String]>,
 ) {
@@ -205,7 +207,7 @@ fn fragment(
         "-A {CHAIN} -m state --state ESTABLISHED,RELATED -j ACCEPT\n"
     ));
     out.push_str(&format!("-A {CHAIN} -i lo -j ACCEPT\n"));
-    for line in head {
+    for line in pre_user_rules {
         out.push_str(&format!("-A {CHAIN} {line}\n"));
     }
     for line in lines {
@@ -842,7 +844,12 @@ mod tests {
         let rules = vec![allow("203.0.113.7"), block("198.51.100.0/24")];
         crate::golden::assert_golden(
             "firewall-egress.iptables.sh",
-            &render_full(&rules, None, Some(&crate::testing::egress()), NOW),
+            &render_full(
+                &rules,
+                None,
+                Some(&crate::testing::block_mode_egress()),
+                NOW,
+            ),
         );
     }
 
@@ -850,7 +857,7 @@ mod tests {
     /// skip every rule the host has after it.
     #[test]
     fn the_outbound_chains_accept_nothing() {
-        let script = render_full(&[], None, Some(&crate::testing::egress()), NOW);
+        let script = render_full(&[], None, Some(&crate::testing::block_mode_egress()), NOW);
         let accepting: Vec<&str> = script
             .lines()
             .filter(|l| l.contains("STOP-BOTS-OUT") || l.contains("STOP-BOTS-EGRESS"))
@@ -872,7 +879,11 @@ mod tests {
         ];
         crate::golden::assert_golden(
             "firewall-trap.iptables.sh",
-            &render_with_trap(&rules, Some(&crate::testing::trap()), NOW),
+            &render_with_trap(
+                &rules,
+                Some(&crate::testing::web_host_trap_with_mysql()),
+                NOW,
+            ),
         );
     }
 
@@ -882,7 +893,7 @@ mod tests {
     fn the_trap_comes_after_every_address_rule_in_both_families() {
         let script = render_with_trap(
             &[allow("203.0.113.7"), allow("2001:db8::7")],
-            Some(&crate::testing::trap()),
+            Some(&crate::testing::web_host_trap_with_mysql()),
             NOW,
         );
         for (delimiter, allowed) in [
@@ -907,7 +918,7 @@ mod tests {
     /// traffic for this host: never a port DNAT'd to a container.
     #[test]
     fn the_trap_matches_only_traffic_for_this_host() {
-        let script = render_with_trap(&[], Some(&crate::testing::trap()), NOW);
+        let script = render_with_trap(&[], Some(&crate::testing::web_host_trap_with_mysql()), NOW);
         let trap_lines: Vec<&str> = script.lines().filter(|l| l.contains("--dports")).collect();
         assert_eq!(
             trap_lines.len(),
@@ -944,7 +955,11 @@ mod tests {
     /// do: the trap adds none.
     #[test]
     fn the_trap_is_not_counted_as_rules() {
-        let script = render_with_trap(&[block("1.2.3.4")], Some(&crate::testing::trap()), NOW);
+        let script = render_with_trap(
+            &[block("1.2.3.4")],
+            Some(&crate::testing::web_host_trap_with_mysql()),
+            NOW,
+        );
         assert!(
             script.contains("# 1 IPv4 rule(s), 0 IPv6 rule(s).\n"),
             "{script}"

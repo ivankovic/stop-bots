@@ -693,17 +693,23 @@ pub fn routers_body(sites: &[Site], default: &BlockConfig) -> Result<Option<Stri
     if routers.is_empty() {
         return Ok(None);
     }
-    Ok(Some(format!(
-        "{}#\n\
+    let mut out = managed_header();
+    out.push_str(
+        "#\n\
          # Read by Traefik's file provider, which reloads it on its own. Each\n\
          # router turns away what its rule matches, with a 403, before any\n\
          # router of the sites' own is asked. To stop it: `stop-bots uninstall\n\
-         # web-server`.\n\
-         http:\n  routers:\n{routers}\
-         \x20 middlewares:\n    {REFUSE}:\n      ipAllowList:\n        sourceRange:\n          - 255.255.255.255/32\n\
-         \x20 services:\n    {REFUSED}:\n      loadBalancer:\n        servers:\n          - url: http://127.0.0.1:9\n",
-        managed_header()
-    )))
+         # web-server`.\n",
+    );
+    out.push_str("http:\n  routers:\n");
+    out.push_str(&routers);
+    out.push_str("  middlewares:\n");
+    out.push_str(&format!("    {REFUSE}:\n"));
+    out.push_str("      ipAllowList:\n        sourceRange:\n          - 255.255.255.255/32\n");
+    out.push_str("  services:\n");
+    out.push_str(&format!("    {REFUSED}:\n"));
+    out.push_str("      loadBalancer:\n        servers:\n          - url: http://127.0.0.1:9\n");
+    Ok(Some(out))
 }
 
 /// Every site scanned into `db` that is still found under `root`, with

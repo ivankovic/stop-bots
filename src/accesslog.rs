@@ -84,16 +84,6 @@ pub fn read_log_file(path: &Path) -> LogSource {
     }
 }
 
-/// Parses one access-log line in whichever of the supported formats it is
-/// written in. They are told apart by the first non-space character: `{`
-/// can only begin the JSON one and `[` NPMplus's, since the combined
-/// layout opens with the client address.
-///
-/// The choice is made per *line*, not per file, and that is the point
-/// rather than an accident of implementation. Changing a running server's
-/// `log_format` leaves one file holding both kinds until it rotates, and
-/// an admin who adds a JSON format in order to switch these detectors on
-/// should not have to wait out that rotation to see anything detected.
 /// The client address a log line carries, as the address the client has.
 ///
 /// NGINX listening on `[::]:80 ipv6only=off` logs an IPv4 client as
@@ -106,6 +96,16 @@ fn parse_address(text: &str) -> Option<IpAddr> {
     text.parse::<IpAddr>().ok().map(|ip| ip.to_canonical())
 }
 
+/// Parses one access-log line in whichever of the supported formats it is
+/// written in. They are told apart by the first non-space character: `{`
+/// can only begin the JSON one and `[` NPMplus's, since the combined
+/// layout opens with the client address.
+///
+/// The choice is made per *line*, not per file, and that is the point
+/// rather than an accident of implementation. Changing a running server's
+/// `log_format` leaves one file holding both kinds until it rotates, and
+/// an admin who adds a JSON format in order to switch these detectors on
+/// should not have to wait out that rotation to see anything detected.
 fn parse_line(line: &str) -> Option<ParsedLine> {
     let trimmed = line.trim_start();
     if trimmed.starts_with('{') {
@@ -808,7 +808,8 @@ fn impersonates(line: &ParsedLine, claims: &[CrawlerClaim]) -> Option<&'static s
 }
 
 /// Request paths that no human, browser or legitimate crawler ever asks
-/// for, matched case-insensitively as a prefix of the request path.
+/// for, matched case-insensitively anywhere in the request path (a
+/// substring test, not a prefix one — see [`probe_path_ips`]).
 ///
 /// The selection rule is strict, because this detector blocks on a
 /// **single** request with no threshold: a path only belongs here if it is
@@ -1459,6 +1460,10 @@ impl Observer {
         };
         // Worked out once, and only if a detector it matters to asks.
         let mut app_request = None;
+        // Taken out of `self` rather than borrowed from it: the loop body
+        // calls `self.observe`, which needs `&mut self`, and holding a
+        // borrow of `self.watch.detectors` across it would conflict.
+        // Put back once the loop is done.
         let detectors = std::mem::take(&mut self.watch.detectors);
         for (detector, cutoff) in &detectors {
             if cutoff.is_some_and(|cutoff| at < cutoff) {
@@ -2831,7 +2836,7 @@ mod tests {
     }
 
     #[test]
-    fn probe_path_ips_matches_by_prefix_and_case_insensitively() {
+    fn probe_path_ips_matches_case_insensitively_within_a_longer_path() {
         let log = probe_line("203.0.113.9", "/.ENV.local", 404)
             + &probe_line("198.51.100.2", "/.git/config", 404);
         let found = probe_path_ips(&log, &default_probes());
@@ -2839,15 +2844,14 @@ mod tests {
         assert_eq!(ips, vec!["198.51.100.2", "203.0.113.9"]);
     }
 
-    /// Anchored at the start, so an ordinary page whose URL merely contains
-    /// one of these strings is not a probe.
+    /// An ordinary page whose URL merely contains one of these strings is
+    /// not a probe: the leading slash in every needle does that work.
     ///
-    /// The example is the one the leading slash in every needle protects:
-    /// `-env` is not `/.env`. It used to be
-    /// `/blog/how-to-secure-your/.env-file`, which the anchoring also
-    /// excluded — and so did the anchoring exclude `/api/.env`, which is
-    /// why the anchoring is gone. A path segment beginning with a dot is
-    /// not something sites serve; a word ending in "env" is.
+    /// The example is the one the leading slash protects: `-env` is not
+    /// `/.env`. Matching used to be anchored at the start, which excluded
+    /// `/blog/how-to-secure-your/.env-file` — and `/api/.env` with it,
+    /// which is why the anchoring is gone. A path segment beginning with
+    /// a dot is not something sites serve; a word ending in "env" is.
     #[test]
     fn probe_path_ips_does_not_match_a_word_that_merely_ends_in_the_needle() {
         let log = probe_line("203.0.113.9", "/blog/how-to-secure-your-env", 200);

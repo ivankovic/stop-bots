@@ -510,9 +510,11 @@ pub struct LogRead<T> {
     source: String,
     from: Option<String>,
     to: Option<String>,
-    /// Bytes (a file, with its rotated copies on a first read) or entries
-    /// (the journal) read.
-    pub amount: u64,
+    /// Bytes read, for a file — its rotated copies on a first read
+    /// included; 0 for the journal.
+    pub bytes: u64,
+    /// Entries read, for the journal; 0 for a file.
+    pub entries: u64,
     pub findings: T,
 }
 
@@ -573,7 +575,8 @@ struct Followed {
     source: String,
     from: Option<String>,
     to: Option<String>,
-    amount: u64,
+    bytes: u64,
+    entries: u64,
 }
 
 /// Asks `reader` for `request`, and again from where each reply stopped,
@@ -601,14 +604,16 @@ fn follow(
             source: chunk.source.clone(),
             from: chunk.from.clone(),
             to: None,
-            amount: 0,
+            bytes: 0,
+            entries: 0,
         });
         if so_far.source != chunk.source {
             break;
         }
         each(&chunk);
         so_far.to = chunk.to.clone();
-        so_far.amount += chunk.amount;
+        so_far.bytes += chunk.bytes;
+        so_far.entries += chunk.entries;
         if !chunk.more {
             break;
         }
@@ -663,7 +668,8 @@ fn read_access(
                 source: done.source,
                 from: done.from,
                 to: done.to,
-                amount: done.amount + rotated,
+                bytes: done.bytes + rotated,
+                entries: done.entries,
                 findings: AccessFindings {
                     evidence,
                     user_agents,
@@ -702,7 +708,8 @@ fn read_ssh(plan: &SshPlan, now: i64, reader: &dyn LogReader) -> Outcome<SshFind
                 source: done.source,
                 from: done.from,
                 to: done.to,
-                amount: done.amount,
+                bytes: done.bytes,
+                entries: done.entries,
                 findings: SshFindings { evidence, logins },
             })
         }
@@ -732,7 +739,8 @@ fn read_kernel(plan: &KernelPlan, now: i64, reader: &dyn LogReader) -> Outcome<K
             source: done.source,
             from: done.from,
             to: done.to,
-            amount: done.amount,
+            bytes: done.bytes,
+            entries: done.entries,
             findings: KernelFindings {
                 evidence: observer.map(|o| o.finish()).unwrap_or_default(),
                 egress: egress.map(|o| o.finish()).unwrap_or_default(),
@@ -896,13 +904,12 @@ pub fn store(read: Read) -> Storing {
             .push((log.source.clone(), Availability::NotRead));
         pending.push((
             Log::Access(place),
-            Ingest::new(
+            Ingest::for_access(
                 &log.source,
                 log.from.as_deref(),
                 log.to.as_deref(),
                 findings.evidence,
                 findings.user_agents,
-                Vec::new(),
                 read.now,
             ),
         ));
@@ -916,12 +923,11 @@ pub fn store(read: Read) -> Storing {
             applied.logins = findings.logins.clone();
             pending.push((
                 Log::Ssh,
-                Ingest::new(
+                Ingest::for_ssh(
                     &log.source,
                     log.from.as_deref(),
                     log.to.as_deref(),
                     findings.evidence,
-                    HashMap::new(),
                     findings.logins,
                     read.now,
                 ),
@@ -935,16 +941,14 @@ pub fn store(read: Read) -> Storing {
         Some(Outcome::Read(log)) => {
             pending.push((
                 Log::Kernel,
-                Ingest::new(
+                Ingest::for_kernel(
                     &log.source,
                     log.from.as_deref(),
                     log.to.as_deref(),
                     log.findings.evidence,
-                    HashMap::new(),
-                    Vec::new(),
+                    log.findings.egress,
                     read.now,
-                )
-                .with_egress(log.findings.egress),
+                ),
             ));
         }
     }
@@ -1198,7 +1202,7 @@ mod tests {
         let [Outcome::Read(log)] = read.access.as_slice() else {
             panic!("the log is there");
         };
-        assert_eq!(log.amount, 0, "nothing new to read");
+        assert_eq!((log.bytes, log.entries), (0, 0), "nothing new to read");
     }
 
     /// The rotation case the whole design had to survive: the file is
@@ -1688,7 +1692,7 @@ mod tests {
         let [Outcome::Read(log)] = again.access.as_slice() else {
             panic!("the log is there");
         };
-        assert_eq!(log.amount, 0);
+        assert_eq!((log.bytes, log.entries), (0, 0));
     }
 
     // ---- several access logs ----

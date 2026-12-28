@@ -46,9 +46,36 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod common;
 
+/// The steps the budget measures. One enum, so adding or renaming a step
+/// is one edit here rather than a coordinated change across string
+/// constants, `Budget` and `Measured`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// `batch --no-fetch` over the whole log.
+    Scan,
+    /// `batch --no-fetch` over just what was appended since.
+    ScanAppended,
+    /// Storing the 100k ranges, all feeds together.
+    StoreRanges,
+    /// Rendering them into an nftables script.
+    Render,
+}
+
+impl Step {
+    /// The name the report's table and the over-budget message use.
+    fn name(self) -> &'static str {
+        match self {
+            Step::Scan => "first scan of the log",
+            Step::ScanAppended => "scan 10 MB appended",
+            Step::StoreRanges => "store 100k ranges",
+            Step::Render => "render 100k ranges",
+        }
+    }
+}
+
 /// What one step may cost: wall-clock seconds and peak resident memory.
 struct Budget {
-    step: &'static str,
+    step: Step,
     seconds: f64,
     peak_mb: f64,
 }
@@ -79,31 +106,26 @@ struct Budget {
 /// reads, up to the gigabyte one pass reads at most.
 const BUDGETS: [Budget; 4] = [
     Budget {
-        step: SCAN,
+        step: Step::Scan,
         seconds: 200.0,
         peak_mb: 260.0,
     },
     Budget {
-        step: SCAN_APPENDED,
+        step: Step::ScanAppended,
         seconds: 50.0,
         peak_mb: 80.0,
     },
     Budget {
-        step: STORE_RANGES,
+        step: Step::StoreRanges,
         seconds: 3.0,
         peak_mb: 24.0,
     },
     Budget {
-        step: RENDER,
+        step: Step::Render,
         seconds: 3.0,
         peak_mb: 105.0,
     },
 ];
-
-const SCAN: &str = "first scan of the log";
-const SCAN_APPENDED: &str = "scan 10 MB appended";
-const STORE_RANGES: &str = "store 100k ranges";
-const RENDER: &str = "render 100k ranges";
 
 /// The log size the budgets are for, in MB.
 const BUDGET_LOG_MB: u64 = 1000;
@@ -127,7 +149,7 @@ enum Feed {
 
 /// What one step cost.
 struct Measured {
-    step: &'static str,
+    step: Step,
     wall: Duration,
     peak_kb: u64,
 }
@@ -135,7 +157,7 @@ struct Measured {
 impl Measured {
     /// Several runs that make up one step: their times add up, and the
     /// peak is the largest of theirs.
-    fn combine(step: &'static str, runs: &[Measured]) -> Measured {
+    fn combine(step: Step, runs: &[Measured]) -> Measured {
         Measured {
             step,
             wall: runs.iter().map(|r| r.wall).sum(),
@@ -190,16 +212,18 @@ impl Host {
         cmd
     }
 
-    /// Runs `args` to completion, unmeasured, and fails the test if it
-    /// fails.
-    fn run(&self, args: &[&str]) {
-        self.measure("setup", args);
+    /// Runs a setup command to completion, outside the budget. It goes
+    /// through [`Self::measure`] — so a failure still fails the test with
+    /// its output — and the measurement itself is discarded: setup is not
+    /// what the budget measures.
+    fn setup(&self, args: &[&str]) {
+        let _ = self.measure(args);
     }
 
     /// Runs `args`, and returns its wall time and peak RSS. Fails the test
     /// if it fails, with its output: a step that errored out early would
     /// otherwise look like a very fast one.
-    fn measure(&self, step: &'static str, args: &[&str]) -> Measured {
+    fn measure(&self, args: &[&str]) -> (Duration, u64) {
         let out = self.path("output.txt");
         let mut cmd = self.command(args);
         let output = File::create(&out).unwrap();
@@ -218,6 +242,12 @@ impl Host {
             args.join(" "),
             fs::read_to_string(&out).unwrap_or_default()
         );
+        (wall, peak_kb)
+    }
+
+    /// [`Self::measure`], tagged with the step it belongs to.
+    fn measured(&self, step: Step, args: &[&str]) -> Measured {
+        let (wall, peak_kb) = self.measure(args);
         Measured {
             step,
             wall,
@@ -225,11 +255,11 @@ impl Host {
         }
     }
 
-    fn scan(&self, step: &'static str) -> Measured {
+    fn scan(&self, step: Step) -> Measured {
         let root = self.path("nginx");
         let out = self.path("firewall.nft");
         let log = self.access_log();
-        self.measure(
+        self.measured(
             step,
             &[
                 "batch",
@@ -298,7 +328,7 @@ fn resource_use_stays_within_budget() {
         .as_secs() as i64;
 
     for detector in ["honeypot", "asset-ratio", "rotating-ua", "refererless"] {
-        host.run(&["set-detector", detector, "--enabled", "true"]);
+        host.setup(&["set-detector", detector, "--enabled", "true"]);
     }
 
     // Twenty hours of traffic ending a minute ago, inside every
@@ -313,10 +343,10 @@ fn resource_use_stays_within_budget() {
         generated.as_secs_f64()
     );
 
-    let mut results = vec![host.scan(SCAN)];
+    let mut results = vec![host.scan(Step::Scan)];
     let mut appended = Traffic::new(now - 60, now, APPENDED_MB << 20);
     appended.write(&host.access_log(), APPENDED_MB << 20, true);
-    results.push(host.scan(SCAN_APPENDED));
+    results.push(host.scan(Step::ScanAppended));
 
     let mut stores = Vec::new();
     let mut first = 0u32;
@@ -326,8 +356,8 @@ fn resource_use_stays_within_budget() {
         first += count as u32;
         let source = source.to_str().unwrap();
         stores.push(match feed {
-            Feed::Country(code) => host.measure(
-                STORE_RANGES,
+            Feed::Country(code) => host.measured(
+                Step::StoreRanges,
                 &[
                     "update-country-ranges",
                     "--country",
@@ -336,8 +366,8 @@ fn resource_use_stays_within_budget() {
                     source,
                 ],
             ),
-            Feed::Reputation(id) => host.measure(
-                STORE_RANGES,
+            Feed::Reputation(id) => host.measured(
+                Step::StoreRanges,
                 &[
                     "update-reputation-sources",
                     "--source-id",
@@ -348,8 +378,8 @@ fn resource_use_stays_within_budget() {
             ),
         });
         match feed {
-            Feed::Country(code) => host.run(&["add-country", "--country", code]),
-            Feed::Reputation(id) => host.run(&[
+            Feed::Country(code) => host.setup(&["add-country", "--country", code]),
+            Feed::Reputation(id) => host.setup(&[
                 "set-reputation-source",
                 "--source-id",
                 id,
@@ -358,11 +388,11 @@ fn resource_use_stays_within_budget() {
             ]),
         }
     }
-    results.push(Measured::combine(STORE_RANGES, &stores));
+    results.push(Measured::combine(Step::StoreRanges, &stores));
 
     let script = host.path("render.nft");
-    results.push(host.measure(
-        RENDER,
+    results.push(host.measured(
+        Step::Render,
         &[
             "render-firewall",
             "--backend",
@@ -399,7 +429,7 @@ fn report(results: &[Measured], mb: u64) -> Vec<String> {
             .find(|b| b.step == result.step)
             .expect("every step has a budget");
         let mut seconds = budget.seconds;
-        if result.step == SCAN {
+        if result.step == Step::Scan {
             seconds *= mb as f64 / BUDGET_LOG_MB as f64;
         }
         let took = result.wall.as_secs_f64();
@@ -412,11 +442,15 @@ fn report(results: &[Measured], mb: u64) -> Vec<String> {
             verdict.push("memory");
         }
         if !verdict.is_empty() {
-            over.push(format!("{} ({})", result.step, verdict.join(" and ")));
+            over.push(format!(
+                "{} ({})",
+                result.step.name(),
+                verdict.join(" and ")
+            ));
         }
         table.push_str(&format!(
             "| {} | {took:.2}s | {seconds:.0}s | {peak_mb:.0} MB | {:.0} MB |{}\n",
-            result.step,
+            result.step.name(),
             budget.peak_mb,
             if verdict.is_empty() { "" } else { " **over**" },
         ));
@@ -456,6 +490,18 @@ struct Traffic {
     lines: u64,
 }
 
+/// One generated log line, before it is formatted: the fields the
+/// combined format writes, named so a category below reads as the request
+/// it makes rather than as a position in a tuple.
+struct LogLine {
+    ip: String,
+    method: &'static str,
+    path: String,
+    status: u16,
+    referer: String,
+    ua: String,
+}
+
 const BROWSERS: [&str; 4] = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
@@ -485,6 +531,27 @@ const INJECTIONS: [&str; 4] = [
     "/index.php?s=/index/think/app/invokefunction&function=call_user_func_array",
 ];
 
+/// The traffic mix, in lines per thousand: where each category's band
+/// starts. Browsers take the first 800; then each kind of bad client in
+/// turn, and what remains is the bot rotating its user agent.
+const BAND_CRAWLER: u64 = 800;
+const BAND_FORGED_CRAWLER: u64 = 850;
+const BAND_SCANNER: u64 = 855;
+const BAND_PROBE: u64 = 915;
+const BAND_INJECTION: u64 = 930;
+const BAND_ROTATING_UA: u64 = 940;
+
+/// The address pool each category draws from: `address` gives every kind
+/// its own /8 (and its own v6 prefix), so the detectors see many distinct
+/// addresses of each kind. Crawlers that are what they say come from
+/// Google's own range instead and draw no kind.
+const KIND_BROWSER: u8 = 0;
+const KIND_FORGED_CRAWLER: u8 = 1;
+const KIND_SCANNER: u8 = 2;
+const KIND_PROBE: u8 = 3;
+const KIND_INJECTION: u8 = 4;
+const KIND_ROTATING_UA: u8 = 5;
+
 impl Traffic {
     /// Traffic from `from` to `to`, spread evenly over `bytes` of log.
     fn new(from: i64, to: i64, bytes: u64) -> Traffic {
@@ -510,8 +577,8 @@ impl Traffic {
         self.next() % n
     }
 
-    /// One of `pool` addresses, distinct per `kind`: v4 in a /8 of the
-    /// kind's own, one in eight of them v6.
+    /// One of `pool` addresses, distinct per `kind` (one of the `KIND_*`
+    /// constants): v4 in a /8 of the kind's own, one in eight of them v6.
     fn address(&mut self, kind: u8, pool: u64) -> String {
         let n = self.below(pool);
         if n % 8 == 7 {
@@ -552,85 +619,98 @@ impl Traffic {
         use std::fmt::Write;
         let at = self.from + (self.written as f64 * self.seconds_per_byte) as i64;
         let roll = self.below(1000);
-        let (ip, method, path, status, referer, ua): (String, &str, String, u16, String, String) =
-            match roll {
-                // Browsers: a page, or one of its assets, with a referer.
-                0..=799 => {
-                    let ip = self.address(0, 200_000);
-                    let page = self.below(5000);
-                    let ua = BROWSERS[self.below(BROWSERS.len() as u64) as usize].to_string();
-                    let referer = format!("https://example.com/blog/post-{}", self.below(5000));
-                    let path = match self.below(4) {
-                        0 => format!("/blog/post-{page}"),
-                        1 => "/static/app.css?v=3".to_string(),
-                        2 => "/static/app.js?v=3".to_string(),
-                        _ => format!("/img/{page}.webp"),
-                    };
-                    let status = if self.below(10) == 0 { 304 } else { 200 };
-                    (ip, "GET", path, status, referer, ua)
+        let LogLine {
+            ip,
+            method,
+            path,
+            status,
+            referer,
+            ua,
+        } = match roll {
+            // Browsers: a page, or one of its assets, with a referer.
+            0..BAND_CRAWLER => {
+                let ip = self.address(KIND_BROWSER, 200_000);
+                let page = self.below(5000);
+                let ua = BROWSERS[self.below(BROWSERS.len() as u64) as usize].to_string();
+                let referer = format!("https://example.com/blog/post-{}", self.below(5000));
+                let path = match self.below(4) {
+                    0 => format!("/blog/post-{page}"),
+                    1 => "/static/app.css?v=3".to_string(),
+                    2 => "/static/app.js?v=3".to_string(),
+                    _ => format!("/img/{page}.webp"),
+                };
+                let status = if self.below(10) == 0 { 304 } else { 200 };
+                LogLine {
+                    ip,
+                    method: "GET",
+                    path,
+                    status,
+                    referer,
+                    ua,
                 }
-                // Crawlers that are what they say.
-                800..=849 => (
-                    format!("66.249.{}.{}", 64 + self.below(32), self.below(256)),
-                    "GET",
-                    format!("/blog/post-{}", self.below(5000)),
-                    200,
-                    "-".to_string(),
-                    GOOGLEBOT.to_string(),
-                ),
-                // Forged Googlebots.
-                850..=854 => (
-                    self.address(1, 2_000),
-                    "GET",
-                    format!("/blog/post-{}", self.below(5000)),
-                    200,
-                    "-".to_string(),
-                    GOOGLEBOT.to_string(),
-                ),
-                // Scanners walking for 404s.
-                855..=914 => {
-                    let path = SCANNER_PATHS[self.below(SCANNER_PATHS.len() as u64) as usize];
-                    (
-                        self.address(2, 2_000),
-                        "GET",
-                        format!("{path}?{}", self.below(50)),
-                        404,
-                        "-".to_string(),
-                        "python-requests/2.32.3".to_string(),
-                    )
+            }
+            // Crawlers that are what they say.
+            BAND_CRAWLER..BAND_FORGED_CRAWLER => LogLine {
+                ip: format!("66.249.{}.{}", 64 + self.below(32), self.below(256)),
+                method: "GET",
+                path: format!("/blog/post-{}", self.below(5000)),
+                status: 200,
+                referer: "-".to_string(),
+                ua: GOOGLEBOT.to_string(),
+            },
+            // Forged Googlebots.
+            BAND_FORGED_CRAWLER..BAND_SCANNER => LogLine {
+                ip: self.address(KIND_FORGED_CRAWLER, 2_000),
+                method: "GET",
+                path: format!("/blog/post-{}", self.below(5000)),
+                status: 200,
+                referer: "-".to_string(),
+                ua: GOOGLEBOT.to_string(),
+            },
+            // Scanners walking for 404s.
+            BAND_SCANNER..BAND_PROBE => {
+                let path = SCANNER_PATHS[self.below(SCANNER_PATHS.len() as u64) as usize];
+                LogLine {
+                    ip: self.address(KIND_SCANNER, 2_000),
+                    method: "GET",
+                    path: format!("{path}?{}", self.below(50)),
+                    status: 404,
+                    referer: "-".to_string(),
+                    ua: "python-requests/2.32.3".to_string(),
                 }
-                // Probes for secrets.
-                915..=929 => (
-                    self.address(3, 5_000),
-                    "GET",
-                    PROBES[self.below(PROBES.len() as u64) as usize].to_string(),
-                    404,
-                    "-".to_string(),
-                    "Mozilla/5.0 zgrab/0.x".to_string(),
-                ),
-                // Injection attempts.
-                930..=939 => (
-                    self.address(4, 5_000),
-                    "GET",
-                    INJECTIONS[self.below(INJECTIONS.len() as u64) as usize].to_string(),
-                    400,
-                    "-".to_string(),
-                    "curl/8.5.0".to_string(),
-                ),
-                // A bot rotating its user agent, fetching no assets, sending
-                // no referer.
-                _ => {
-                    let version = self.below(10_000);
-                    (
-                        self.address(5, 1_000),
-                        if self.below(20) == 0 { "POST" } else { "GET" },
-                        format!("/blog/post-{}", self.below(5000)),
-                        200,
-                        "-".to_string(),
-                        format!("Mozilla/5.0 (Windows NT 10.0) Chrome/{version}.0.0.0"),
-                    )
+            }
+            // Probes for secrets.
+            BAND_PROBE..BAND_INJECTION => LogLine {
+                ip: self.address(KIND_PROBE, 5_000),
+                method: "GET",
+                path: PROBES[self.below(PROBES.len() as u64) as usize].to_string(),
+                status: 404,
+                referer: "-".to_string(),
+                ua: "Mozilla/5.0 zgrab/0.x".to_string(),
+            },
+            // Injection attempts.
+            BAND_INJECTION..BAND_ROTATING_UA => LogLine {
+                ip: self.address(KIND_INJECTION, 5_000),
+                method: "GET",
+                path: INJECTIONS[self.below(INJECTIONS.len() as u64) as usize].to_string(),
+                status: 400,
+                referer: "-".to_string(),
+                ua: "curl/8.5.0".to_string(),
+            },
+            // A bot rotating its user agent, fetching no assets, sending
+            // no referer.
+            _ => {
+                let version = self.below(10_000);
+                LogLine {
+                    ip: self.address(KIND_ROTATING_UA, 1_000),
+                    method: if self.below(20) == 0 { "POST" } else { "GET" },
+                    path: format!("/blog/post-{}", self.below(5000)),
+                    status: 200,
+                    referer: "-".to_string(),
+                    ua: format!("Mozilla/5.0 (Windows NT 10.0) Chrome/{version}.0.0.0"),
                 }
-            };
+            }
+        };
         let bytes = 200 + self.below(30_000);
         let _ = writeln!(
             line,

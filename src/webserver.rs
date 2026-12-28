@@ -1021,6 +1021,10 @@ pub fn robots_txt_body(db: &crate::db::Db) -> Result<String> {
     let blocked: Vec<String> = db
         .list_bots()?
         .into_iter()
+        // A bot whose block state cannot be read is left out of the
+        // robots.txt block list rather than published as blocked on a
+        // guess: the file describes what is actually blocked, and a
+        // database error must not make it claim otherwise.
         .filter(|bot| db.bot_is_blocked(bot).unwrap_or(false))
         .filter_map(|bot| robots_token(&bot))
         .collect();
@@ -1177,24 +1181,29 @@ impl ManagedKind {
         ManagedKind::ALL.into_iter().find(|kind| kind.id() == id)
     }
 
+    /// The name this kind is written under, fixed wherever the file
+    /// lives: the same name each backend's path builder joins onto its
+    /// directory.
+    pub fn file_name(self) -> &'static str {
+        match self {
+            ManagedKind::Exploits => "stop-bots-exploits.conf",
+            ManagedKind::ModsecLoader => "stop-bots-modsecurity.conf",
+            ManagedKind::ModsecRules => "modsecurity.conf",
+            ManagedKind::UntrustedLimits => "stop-bots-limits-untrusted.conf",
+            ManagedKind::Limits => "stop-bots-limits.conf",
+            ManagedKind::RobotsTxt => "robots.txt",
+            ManagedKind::Trusted => "stop-bots-trusted.conf",
+            ManagedKind::TraefikRouters => "stop-bots.yml",
+        }
+    }
+
     /// The kind of a file this module writes, by its name — which is
     /// fixed for each kind wherever the file lives.
     pub fn of(path: &Path) -> Option<ManagedKind> {
         let name = path.file_name()?.to_str()?;
-        let conf_d = Path::new("");
-        ManagedKind::ALL.into_iter().find(|kind| {
-            let own = match kind {
-                ManagedKind::Exploits => crate::exploits::conf_path(conf_d),
-                ManagedKind::ModsecLoader => crate::modsecurity::loader_path(conf_d),
-                ManagedKind::ModsecRules => PathBuf::from("modsecurity.conf"),
-                ManagedKind::UntrustedLimits => nginx::untrusted_rate_limit_conf_path(conf_d),
-                ManagedKind::Limits => nginx::rate_limit_conf_path(conf_d),
-                ManagedKind::RobotsTxt => PathBuf::from("robots.txt"),
-                ManagedKind::Trusted => nginx::trusted_conf_path(conf_d),
-                ManagedKind::TraefikRouters => traefik::routers_path(conf_d),
-            };
-            own.as_os_str() == name
-        })
+        ManagedKind::ALL
+            .into_iter()
+            .find(|kind| kind.file_name() == name)
     }
 }
 
@@ -2192,17 +2201,26 @@ fn apply_all_sites(
     })
 }
 
+/// What [`apply_site_and_reload`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApplySiteOutcome {
+    /// Whether any file was rewritten.
+    pub changed: bool,
+    /// Whether the new config passed the test and the server was reloaded.
+    pub reloaded: bool,
+}
+
 /// Applies one site's policy — its file and the generated files it reads —
 /// and, given `commands`, tests and reloads the way
-/// [`apply_all_sites_and_reload`] does. Returns the site's name and
-/// whether anything changed.
+/// [`apply_all_sites_and_reload`] does. Returns an [`ApplySiteOutcome`]:
+/// whether any file changed, and whether the server was reloaded.
 pub fn apply_site_and_reload(
     server: WebServer,
     db: &crate::db::Db,
     root: &Path,
     site: &crate::db::Site,
     commands: Option<&ServerCommands>,
-) -> Result<(bool, bool)> {
+) -> Result<ApplySiteOutcome> {
     let _lock = crate::applylock::hold()?;
     // The file found on disk for this site, not the one its row names:
     // see `locate_site`.
@@ -2234,11 +2252,17 @@ pub fn apply_site_and_reload(
         Err(err) => return Err(crate::hint::sudo_if_denied(snapshot.restore_after(err))),
     };
     let Some(commands) = commands.filter(|_| changed) else {
-        return Ok((changed, false));
+        return Ok(ApplySiteOutcome {
+            changed,
+            reloaded: false,
+        });
     };
     test_or_restore(server, &snapshot, commands)?;
     reload(server, commands).context("the new config passed the test, but the reload failed")?;
-    Ok((changed, commands.reloads()))
+    Ok(ApplySiteOutcome {
+        changed,
+        reloaded: commands.reloads(),
+    })
 }
 
 /// Whether `path` is the web console's own site file, as the `Web Access`
@@ -2915,6 +2939,36 @@ mod tests {
             .map(|(name, backup)| format!("{name}: expected backup = {backup}"))
             .collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// [`ManagedKind::file_name`] spells the same names the backends'
+    /// path builders join on; this keeps the two from drifting apart.
+    #[test]
+    fn managed_kind_file_names_match_the_backend_path_builders() {
+        let dir = Path::new("/etc/nginx/conf.d");
+        let built = [
+            (ManagedKind::Exploits, crate::exploits::conf_path(dir)),
+            (
+                ManagedKind::ModsecLoader,
+                crate::modsecurity::loader_path(dir),
+            ),
+            (ManagedKind::ModsecRules, crate::modsecurity::rules_path()),
+            (
+                ManagedKind::UntrustedLimits,
+                nginx::untrusted_rate_limit_conf_path(dir),
+            ),
+            (ManagedKind::Limits, nginx::rate_limit_conf_path(dir)),
+            (ManagedKind::RobotsTxt, nginx::robots_txt_path()),
+            (ManagedKind::Trusted, nginx::trusted_conf_path(dir)),
+            (ManagedKind::TraefikRouters, traefik::routers_path(dir)),
+        ];
+        for (kind, path) in built {
+            assert_eq!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some(kind.file_name()),
+                "{kind:?} is built as {path:?}"
+            );
+        }
     }
 
     #[test]

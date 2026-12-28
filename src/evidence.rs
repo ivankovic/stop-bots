@@ -352,118 +352,152 @@ pub fn decide(rows: &[Row], rule: Rule, cutoff: Option<i64>) -> Vec<(String, Str
 
     let mut convicted = Vec::new();
     for (address, rows) in by_address {
-        // The earliest item inside the window, which is what a report
-        // names as the reason.
-        let mut earliest: Option<(i64, &str)> = None;
-        let guilty = match rule {
-            Rule::AtLeast(threshold) => {
-                let mut lines = 0u64;
-                for row in &rows {
-                    match row.item {
-                        Item::Bucket(start) if inside(start) => lines += row.tally.count,
-                        // What the lines were, for the report: the login
-                        // page a brute-forcer posted to.
-                        Item::Seen(_) if inside(row.tally.last) => note(&mut earliest, row),
-                        _ => {}
-                    }
-                }
-                lines >= threshold as u64
-            }
-            Rule::Distinct(threshold) => {
-                !cleared(&rows, &inside) && distinct(&rows, &inside, &mut earliest) >= threshold
-            }
+        let reason = match rule {
+            Rule::AtLeast(threshold) => at_least(&rows, &inside, threshold),
+            Rule::Distinct(threshold) => distinct(&rows, &inside, threshold),
             Rule::DistinctOrRepeated {
                 distinct: threshold,
                 repeated,
-            } => {
-                if cleared(&rows, &inside) {
-                    false
-                } else if distinct(&rows, &inside, &mut earliest) >= threshold {
-                    true
-                } else if let Some((page, times)) = repeated_page(&rows, &inside, repeated) {
-                    // The count is the reason, as for a rate.
-                    convicted.push((
-                        address.to_string(),
-                        format!("{page} asked for {times} times"),
-                    ));
-                    continue;
-                } else {
-                    false
-                }
-            }
+            } => distinct_or_repeated(&rows, &inside, threshold, repeated),
             Rule::Rate {
                 lines: most,
                 refused: most_refused,
-            } => {
-                let (mut lines, mut refused) = (0u64, 0u64);
-                for row in &rows {
-                    match row.item {
-                        Item::Bucket(start) if inside(start) => lines += row.tally.count,
-                        Item::Refused(start) if inside(start) => {
-                            lines += row.tally.count;
-                            refused += row.tally.count;
-                        }
-                        _ => {}
-                    }
-                }
-                // The count is the reason: there is no one line to name.
-                let reason = if lines >= most as u64 {
-                    Some(format!("{lines} requests"))
-                } else if refused >= most_refused as u64 {
-                    Some(format!("{refused} requests refused with 429"))
-                } else {
-                    None
-                };
-                match reason {
-                    Some(reason) => {
-                        convicted.push((address.to_string(), reason));
-                        continue;
-                    }
-                    None => false,
-                }
-            }
-            Rule::AfterWarning => {
-                let warned = rows
-                    .iter()
-                    .filter(|row| row.item == Item::Warned && inside(row.tally.last))
-                    .map(|row| row.tally.first)
-                    .min();
-                let mut any = false;
-                if let Some(warned) = warned {
-                    for row in &rows {
-                        if matches!(row.item, Item::Seen(_))
-                            && inside(row.tally.last)
-                            && row.tally.last >= warned
-                        {
-                            any = true;
-                            note(&mut earliest, row);
-                        }
-                    }
-                }
-                any
-            }
-            Rule::Once | Rule::OnceUnlessCleared => {
-                if rule == Rule::OnceUnlessCleared && cleared(&rows, &inside) {
-                    continue;
-                }
-                let mut any = false;
-                for row in &rows {
-                    if matches!(row.item, Item::Seen(_)) && inside(row.tally.last) {
-                        any = true;
-                        note(&mut earliest, row);
-                    }
-                }
-                any
-            }
+            } => rate(&rows, &inside, most, most_refused),
+            Rule::AfterWarning => after_warning(&rows, &inside),
+            Rule::Once | Rule::OnceUnlessCleared => once(&rows, &inside, rule),
         };
-        if guilty {
-            let reason = earliest
-                .map(|(_, text)| text.to_string())
-                .unwrap_or_default();
+        if let Some(reason) = reason {
             convicted.push((address.to_string(), reason));
         }
     }
     convicted
+}
+
+/// [`Rule::AtLeast`]: convicted when the buckets that started inside the
+/// window reach `threshold` lines. The reason is the earliest thing seen
+/// beside them — what the lines were, the login page a brute-forcer
+/// posted to — where one names it.
+fn at_least(rows: &[&Row], inside: &impl Fn(i64) -> bool, threshold: usize) -> Option<String> {
+    let mut earliest = None;
+    let mut lines = 0u64;
+    for row in rows {
+        match row.item {
+            Item::Bucket(start) if inside(start) => lines += row.tally.count,
+            Item::Seen(_) if inside(row.tally.last) => note(&mut earliest, row),
+            _ => {}
+        }
+    }
+    (lines >= threshold as u64).then(|| earliest_reason(earliest))
+}
+
+/// [`Rule::Distinct`]: convicted when the address saw `threshold`
+/// distinct things inside the window and nothing clears it. The reason
+/// is the earliest of them.
+fn distinct(rows: &[&Row], inside: &impl Fn(i64) -> bool, threshold: usize) -> Option<String> {
+    if cleared(rows, inside) {
+        return None;
+    }
+    let mut earliest = None;
+    (count_distinct(rows, inside, &mut earliest) >= threshold).then(|| earliest_reason(earliest))
+}
+
+/// [`Rule::DistinctOrRepeated`]: convicted as [`Rule::Distinct`], or when
+/// one page was asked for at least `repeated` times, every time inside
+/// the window. The count is the reason then, as for a rate.
+fn distinct_or_repeated(
+    rows: &[&Row],
+    inside: &impl Fn(i64) -> bool,
+    threshold: usize,
+    repeated: u64,
+) -> Option<String> {
+    if cleared(rows, inside) {
+        return None;
+    }
+    let mut earliest = None;
+    if count_distinct(rows, inside, &mut earliest) >= threshold {
+        return Some(earliest_reason(earliest));
+    }
+    repeated_page(rows, inside, repeated)
+        .map(|(page, times)| format!("{page} asked for {times} times"))
+}
+
+/// [`Rule::Rate`]: convicted when the buckets inside the window reach
+/// `most` lines, or `most_refused` of them were refused by a rate limit.
+/// The count is the reason: there is no one line to name.
+fn rate(
+    rows: &[&Row],
+    inside: &impl Fn(i64) -> bool,
+    most: usize,
+    most_refused: usize,
+) -> Option<String> {
+    let (mut lines, mut refused) = (0u64, 0u64);
+    for row in rows {
+        match row.item {
+            Item::Bucket(start) if inside(start) => lines += row.tally.count,
+            Item::Refused(start) if inside(start) => {
+                lines += row.tally.count;
+                refused += row.tally.count;
+            }
+            _ => {}
+        }
+    }
+    if lines >= most as u64 {
+        Some(format!("{lines} requests"))
+    } else if refused >= most_refused as u64 {
+        Some(format!("{refused} requests refused with 429"))
+    } else {
+        None
+    }
+}
+
+/// [`Rule::AfterWarning`]: convicted by one line seen at or after the
+/// first warning inside the window. The reason is the earliest such line.
+fn after_warning(rows: &[&Row], inside: &impl Fn(i64) -> bool) -> Option<String> {
+    let warned = rows
+        .iter()
+        .filter(|row| row.item == Item::Warned && inside(row.tally.last))
+        .map(|row| row.tally.first)
+        .min();
+    let mut earliest = None;
+    let mut any = false;
+    if let Some(warned) = warned {
+        for row in rows {
+            if matches!(row.item, Item::Seen(_))
+                && inside(row.tally.last)
+                && row.tally.last >= warned
+            {
+                any = true;
+                note(&mut earliest, row);
+            }
+        }
+    }
+    any.then(|| earliest_reason(earliest))
+}
+
+/// [`Rule::Once`] and [`Rule::OnceUnlessCleared`]: convicted by one line
+/// inside the window — unless the rule is the clearing kind and something
+/// inside the window clears the address. The reason is the earliest line.
+fn once(rows: &[&Row], inside: &impl Fn(i64) -> bool, rule: Rule) -> Option<String> {
+    if rule == Rule::OnceUnlessCleared && cleared(rows, inside) {
+        return None;
+    }
+    let mut earliest = None;
+    let mut any = false;
+    for row in rows {
+        if matches!(row.item, Item::Seen(_)) && inside(row.tally.last) {
+            any = true;
+            note(&mut earliest, row);
+        }
+    }
+    any.then(|| earliest_reason(earliest))
+}
+
+/// The reason a conviction names: the earliest item seen inside the
+/// window, or an empty string where no one line stands for it.
+fn earliest_reason(earliest: Option<(i64, &str)>) -> String {
+    earliest
+        .map(|(_, text)| text.to_string())
+        .unwrap_or_default()
 }
 
 /// How many times a detector's own threshold a `/24` has to reach,
@@ -560,7 +594,7 @@ fn cleared(rows: &[&Row], inside: &impl Fn(i64) -> bool) -> bool {
 
 /// How many distinct items were seen inside the window, noting the
 /// earliest of them in `earliest`.
-fn distinct<'a>(
+fn count_distinct<'a>(
     rows: &[&'a Row],
     inside: &impl Fn(i64) -> bool,
     earliest: &mut Option<(i64, &'a str)>,

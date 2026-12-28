@@ -342,8 +342,11 @@ pub fn validate_honeypot_path(path: &str) -> Result<String> {
 /// arm, a `load` arm, a `CronJob` variant with three match arms, a
 /// `ProtectionRow` variant with four, and a CLI subcommand. The compiler
 /// caught a missed arm, but the fifth detector cost what the fourth did.
-/// Now a detector is one entry in [`Detector::ALL`] plus one arm where its
-/// behaviour genuinely differs — running it.
+/// Now a detector is one entry in [`Detector::ALL`] plus one arm in each
+/// table that describes it — [`Detector::spec`], [`Detector::about`] and
+/// [`Detector::threshold_setting`], which the compiler checks — plus
+/// [`Detector::risk`], whose catch-all arm it does not, plus one arm
+/// where its behaviour genuinely differs: running it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Detector {
     SshScanners,

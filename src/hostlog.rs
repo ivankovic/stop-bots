@@ -229,9 +229,12 @@ pub struct Chunk {
     pub resumed: bool,
     /// The lines, each ending in a newline.
     pub lines: String,
-    /// Bytes read from a file, or entries from the journal, the ones not
-    /// returned included.
-    pub amount: u64,
+    /// Bytes read, for a file — 0 for the journal. The rotated copy's
+    /// remainder included, and so are the bytes not returned as lines.
+    pub bytes: u64,
+    /// Entries read, for the journal — 0 for a file. The ones not
+    /// returned as lines included.
+    pub entries: u64,
     /// Whether the read stopped at its size rather than at the end: ask
     /// again, from [`Self::to`].
     pub more: bool,
@@ -380,7 +383,8 @@ fn read_access(path: &Path, request: &Request, budget: u64) -> Reply {
             to: Some(done.cursor.encode()),
             resumed: start.is_some(),
             lines,
-            amount: done.bytes,
+            bytes: done.bytes,
+            entries: 0,
             more: done.more,
         }),
         Err(_) => Reply::Unavailable(path.display().to_string()),
@@ -465,7 +469,8 @@ fn read_located(
                     to: Some(done.cursor.encode()),
                     resumed: start.is_some(),
                     lines,
-                    amount: done.bytes,
+                    bytes: done.bytes,
+                    entries: 0,
                     more: done.more,
                 }),
                 Err(_) => Reply::Unavailable(path.display().to_string()),
@@ -531,7 +536,8 @@ fn read_journal(journal: &JournalLog, sources: &Sources, request: &Request, budg
         // not one journald wrote.
         resumed: false,
         lines,
-        amount: done.lines as u64,
+        bytes: 0,
+        entries: done.lines as u64,
         more: done.more,
     })
 }
@@ -722,7 +728,7 @@ mod tests {
         ));
 
         assert!(read.more);
-        assert_eq!(read.amount, MAX_CHUNK);
+        assert_eq!(read.bytes, MAX_CHUNK);
         assert_eq!(read.lines.len() as u64, MAX_CHUNK);
     }
 

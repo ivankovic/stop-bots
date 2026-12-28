@@ -17,10 +17,12 @@
 
 //! The NGINX screen: the NGINX sites `scan-sites` has discovered.
 //! `r` triggers a Cancel/Scan-now confirmation popup (mirrors Bot settings'
-//! source update popup, but runs inline rather than spawning a background
-//! task: `nginx::discover_sites` is a local filesystem walk, not network
-//! IO, so there's no need to keep it off the main thread). `Enter` on a
-//! site row instead opens that site's [`site_detail::SiteDetail`] view —
+//! source update popup). Confirming runs nothing on this thread: the handler
+//! returns `KeyOutcome::SiteAction(SiteAction::Scan)` and `App` does the
+//! filesystem work on a background thread (`App::start_site_action` spawns
+//! the walk, `App::finish_site_scan` folds the result back into this
+//! screen). `Enter` on a site row instead opens that site's
+//! [`site_detail::SiteDetail`] view —
 //! category and per-bot overrides scoped to just that site. (`Enter` used
 //! to trigger the scan popup too, before `SiteDetail` existed; it was moved
 //! to `r` once Enter needed a per-row meaning, to avoid one key doing two
@@ -71,7 +73,8 @@ use ratatui::{
 use std::path::{Path, PathBuf};
 
 /// The `(requests per second, burst)` pairs the Rate limit popup offers,
-/// in the order it lists them after its "Off" row.
+/// in the order it lists them after its "Off" row. The popup's labels are
+/// generated from these, so a preset and its label cannot drift apart.
 const RATE_LIMIT_PRESETS: [(i64, i64); 3] = [(5, 10), (10, 20), (30, 60)];
 
 /// The popup title and its options, in the order [`SettingPopup::selected`]
@@ -131,15 +134,13 @@ fn setting_options(setting: NginxSetting, server: WebServer) -> (&'static str, V
         ),
         NginxSetting::RateLimit => (
             "Rate limit per client address",
-            [
-                "Off",
-                "On — 5 req/s, burst 10",
-                "On — 10 req/s, burst 20",
-                "On — 30 req/s, burst 60",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
+            std::iter::once("Off".to_string())
+                .chain(
+                    RATE_LIMIT_PRESETS
+                        .iter()
+                        .map(|(rps, burst)| format!("On \u{2014} {rps} req/s, burst {burst}")),
+                )
+                .collect(),
         ),
     }
 }
@@ -946,7 +947,7 @@ impl Nginx {
             KeyCode::Enter | KeyCode::Char(' ') => {
                 let popup = self.setting_popup.take().expect("checked above");
                 self.commit_setting(db, &popup, message)?;
-                // `Mutated`, never `ReloadNginx`: this only changes what
+                // `Mutated`, never `ReloadWebServer`: this only changes what
                 // *would* be written. Nothing on disk moves until the
                 // admin applies, which is exactly why every site's tag
                 // flipping to STALE right now is the useful feedback.
@@ -1589,7 +1590,7 @@ pub fn run_apply(plan: ApplyPlan) -> ApplyOutcome {
         .sites
         .iter()
         .map(|site| {
-            let outcome = managed.as_ref().map_err(clone_error).and_then(|_| {
+            let outcome = managed.as_ref().map_err(SiteError::new).and_then(|_| {
                 webserver::apply_block_for_site(
                     plan.server,
                     &site.config_path,
@@ -1597,15 +1598,16 @@ pub fn run_apply(plan: ApplyPlan) -> ApplyOutcome {
                     &site.server_name,
                     &site.config,
                 )
-                .map_err(|err| (is_permission_denied(&err), err.to_string()))
+                .map_err(|err| SiteError::new(&err))
             });
+            let (changed, permission_denied) = match outcome {
+                Ok(changed) => (Ok(changed), false),
+                Err(err) => (Err(err.message), err.permission_denied),
+            };
             SiteResult {
                 server_name: site.server_name.clone(),
-                changed: outcome
-                    .as_ref()
-                    .map(|changed| *changed)
-                    .map_err(|(_, err)| err.clone()),
-                permission_denied: outcome.err().is_some_and(|(denied, _)| denied),
+                changed,
+                permission_denied,
             }
         })
         .collect();
@@ -1709,10 +1711,24 @@ pub fn preview_apply(plan: &ApplyPlan) -> Vec<webserver::FileChange> {
     changes
 }
 
-/// `anyhow::Error` isn't `Clone`, and the managed-file write is shared by
-/// every site in a plan, so its failure has to be reproducible per site.
-fn clone_error(err: &anyhow::Error) -> (bool, String) {
-    (is_permission_denied(err), err.to_string())
+/// A failed write, stringified for the trip back from the background
+/// thread. `anyhow::Error` isn't `Clone`, and the managed-file write is
+/// shared by every site in a plan, so its failure has to be rebuilt per
+/// site — this is that rebuild, keeping the one kind of failure worth a
+/// special suggestion (`permission_denied`) apart from the message.
+#[derive(Clone, Debug)]
+struct SiteError {
+    permission_denied: bool,
+    message: String,
+}
+
+impl SiteError {
+    fn new(err: &anyhow::Error) -> Self {
+        Self {
+            permission_denied: is_permission_denied(err),
+            message: err.to_string(),
+        }
+    }
 }
 
 /// `None` means the check hasn't come back yet — the spinner rather than a

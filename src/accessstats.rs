@@ -64,6 +64,13 @@ impl AccessStatsOutcome {
     }
 
     /// Both outcomes' hits and agents, added up.
+    ///
+    /// The agent counts are added arithmetically, not merged: an agent
+    /// counted in both outcomes is counted twice. That is the most two
+    /// outcomes can say without the agents themselves — when the counts
+    /// are at hand, [`AccessStatsOutcome::of_all`] deduplicates instead,
+    /// and a caller that cannot know the agents (as `logscan`'s fallback
+    /// does) accepts the double count deliberately.
     pub fn plus(self, other: AccessStatsOutcome) -> AccessStatsOutcome {
         AccessStatsOutcome {
             distinct_user_agents: self.distinct_user_agents + other.distinct_user_agents,

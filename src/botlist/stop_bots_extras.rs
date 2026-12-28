@@ -692,7 +692,6 @@ const EXTRAS: &[(&str, &str, Kind)] = &[
     ),
 ];
 
-/// The built-in list as `NewBot` rows.
 /// The user-agent patterns that survive "humans only".
 ///
 /// Humans-only blocks every catalogued bot outright rather than leaning on
@@ -717,6 +716,7 @@ const EXTRAS: &[(&str, &str, Kind)] = &[
 /// bot.
 pub const HUMANS_ONLY_ALLOWED: &[&str] = &["Let's Encrypt"];
 
+/// The built-in list as `NewBot` rows.
 pub fn bots() -> Vec<NewBot> {
     EXTRAS
         .iter()

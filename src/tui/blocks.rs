@@ -183,7 +183,7 @@ impl Blocks {
                  address, so nothing blocks it again. z puts back what the last of these \
                  removed. U removes every rule from the source shown (f picks the source).",
             )
-            .takes_effect(false)
+            .firewall_takes_effect(false)
     }
 
     fn selected_rule(&self) -> Option<&FirewallRule> {
@@ -325,8 +325,8 @@ impl Blocks {
         match key.code {
             KeyCode::Down | KeyCode::Char('j') => self.move_by(db, 1)?,
             KeyCode::Up | KeyCode::Char('k') => self.move_by(db, -1)?,
-            KeyCode::PageDown => self.move_by(db, 20)?,
-            KeyCode::PageUp => self.move_by(db, -20)?,
+            KeyCode::PageDown => self.move_by(db, crate::tui::PAGE_STEP as isize)?,
+            KeyCode::PageUp => self.move_by(db, -(crate::tui::PAGE_STEP as isize))?,
             KeyCode::Home => self.reload(db, 0)?,
             KeyCode::End => self.reload(db, self.total.saturating_sub(1))?,
             KeyCode::Char('/') => self.searching = true,

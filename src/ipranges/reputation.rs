@@ -39,12 +39,17 @@
 //! The cloud-provider feeds are the sharpest edge — see
 //! [`ReputationSourceKind::warning`].
 //!
-//! **Why no Spamhaus DROP entry**, despite it being the obvious name to
-//! reach for: Spamhaus has moved its published format more than once
-//! (the classic `drop.txt` is deprecated in favour of a JSON endpoint),
-//! and FireHOL level 1 already *includes* DROP alongside several other
-//! lists in one stable plain-text format. One well-maintained aggregate
-//! beats three parsers chasing three upstreams.
+//! **Why no Spamhaus DROP entry in this list**, despite it being the
+//! obvious name to reach for: these feeds face *inward* — a listed
+//! address is blocked as a visitor's source — and FireHOL level 1
+//! already *includes* DROP and EDROP alongside several other lists in one
+//! stable plain-text format, so a second inbound parser would add
+//! nothing. Spamhaus DROP is offered all the same, on the outward side
+//! the aggregate does not cover: [`crate::egress::FeedKind::SpamhausDrop`]
+//! drops traffic *to* those networks, the "as well as from them" half of
+//! Spamhaus's own recommendation — what a compromised host calling home
+//! needs. One well-maintained aggregate beats three parsers chasing
+//! three upstreams.
 
 use crate::db::{Db, ReputationSource};
 use anyhow::{Context, Result};

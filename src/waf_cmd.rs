@@ -41,6 +41,9 @@ fn nginx_only_note() {
     }
 }
 
+/// Unlike [`set_modsecurity`], `--inherit` here discards an explicitly
+/// given `--enabled` rather than clearing the site's own choice and then
+/// reapplying what was asked for: the site simply follows the host.
 pub(crate) fn set_exploit_rules(
     db_path: Option<PathBuf>,
     enabled: Option<bool>,
@@ -82,8 +85,10 @@ pub(crate) fn preview_exploit_rules(
     db_path: Option<PathBuf>,
     access_log: Option<PathBuf>,
 ) -> Result<()> {
-    let db = open_db(db_path)?;
-    let log_text = read_access_log(&db, access_log.as_deref())?;
+    // Opened for its side effects — the database is created and the host
+    // settings migrated out of it — not for anything this command reads.
+    let _db = open_db(db_path)?;
+    let log_text = read_access_log(access_log.as_deref())?;
     let preview = exploits::preview(&log_text);
     say!(
         "Of {} request(s) in the log, the exploit rules would have turned away {}, from {} \
@@ -124,6 +129,10 @@ fn installation_note() {
     }
 }
 
+/// Unlike [`set_exploit_rules`], `--inherit` here clears the site's own
+/// mode and paranoia and then reapplies an explicitly supplied `--mode`
+/// or `--paranoia`: the two flags are independent, and the explicit one
+/// wins.
 pub(crate) fn set_modsecurity(
     db_path: Option<PathBuf>,
     mode: Option<ModsecModeArg>,

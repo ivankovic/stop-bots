@@ -134,6 +134,45 @@ impl Ingest {
         }
     }
 
+    /// A read of an access log: what it found and the user agents it
+    /// saw. An access log has no logins to remember.
+    pub fn for_access(
+        source: &str,
+        from: Option<&str>,
+        to: Option<&str>,
+        evidence: Evidence,
+        user_agents: HashMap<String, u64>,
+        now: i64,
+    ) -> Ingest {
+        Ingest::new(source, from, to, evidence, user_agents, Vec::new(), now)
+    }
+
+    /// A read of an SSH log: what it found and the addresses that logged
+    /// in. An SSH log has no user agents to tally.
+    pub fn for_ssh(
+        source: &str,
+        from: Option<&str>,
+        to: Option<&str>,
+        evidence: Evidence,
+        logins: Vec<String>,
+        now: i64,
+    ) -> Ingest {
+        Ingest::new(source, from, to, evidence, HashMap::new(), logins, now)
+    }
+
+    /// A read of a kernel log: what it found and the outbound attempts it
+    /// saw. A kernel log has neither user agents nor logins.
+    pub fn for_kernel(
+        source: &str,
+        from: Option<&str>,
+        to: Option<&str>,
+        evidence: Evidence,
+        egress: Vec<crate::db::egress::NewEgressHit>,
+        now: i64,
+    ) -> Ingest {
+        Ingest::new(source, from, to, evidence, HashMap::new(), Vec::new(), now).with_egress(egress)
+    }
+
     /// The same, carrying the outbound attempts the read found too.
     pub fn with_egress(mut self, hits: Vec<crate::db::egress::NewEgressHit>) -> Ingest {
         self.egress = hits;
@@ -159,13 +198,17 @@ impl Ingest {
                 db.record_ssh_login_ips(&self.logins)?;
                 db.upsert_egress_hits(&self.egress)?;
             }
-            let evidence = self.evidence.len().min(chunk);
-            let evidence = self.evidence.split_off(self.evidence.len() - evidence);
-            db.upsert_evidence(&evidence)?;
-            let agents = self.user_agents.len().min(chunk - evidence.len());
-            let agents = self.user_agents.split_off(self.user_agents.len() - agents);
-            if !agents.is_empty() {
-                db.upsert_user_agent_hits(agents.iter().map(|(a, n)| (a, n)), self.now)?;
+            let evidence_count = self.evidence.len().min(chunk);
+            let evidence_chunk = self
+                .evidence
+                .split_off(self.evidence.len() - evidence_count);
+            db.upsert_evidence(&evidence_chunk)?;
+            let agent_count = self.user_agents.len().min(chunk - evidence_chunk.len());
+            let agent_chunk = self
+                .user_agents
+                .split_off(self.user_agents.len() - agent_count);
+            if !agent_chunk.is_empty() {
+                db.upsert_user_agent_hits(agent_chunk.iter().map(|(a, n)| (a, n)), self.now)?;
             }
             Ok(true)
         })?;

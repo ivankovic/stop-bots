@@ -277,10 +277,13 @@ pub fn run_detector(
     // Each convicted address with the item that convicted it: the path,
     // the payload's name, the crawler it claimed to be. That is what its
     // block records as evidence; see `crate::blocks`.
-    let hinted = |convicted: Vec<(String, String)>| -> Vec<(String, Option<String>)> {
+    let hinted = |convicted: Vec<(String, String)>| -> Vec<Candidate> {
         convicted
             .into_iter()
-            .map(|(ip, item)| (ip, (!item.is_empty()).then_some(item)))
+            .map(|(ip, item)| Candidate {
+                address: ip,
+                evidence: (!item.is_empty()).then_some(item),
+            })
             .collect()
     };
     let trigger = Trigger {
@@ -359,7 +362,10 @@ pub fn run_detector(
                 .into_iter()
                 .map(|(ip, _)| {
                     let ports = ports_tried(&rows, &ip, since);
-                    (ip, Some(crate::portscan::join(&ports)))
+                    Candidate {
+                        address: ip,
+                        evidence: Some(crate::portscan::join(&ports)),
+                    }
                 })
                 .collect();
             // A SYN proves nothing about who sent it (see
@@ -398,11 +404,13 @@ pub fn block_port_scanners(
     log_text: &str,
     dry_run: bool,
 ) -> Result<ScanBlockOutcome> {
-    let candidates: Vec<(String, Option<String>)> =
-        crate::portscan::scanning_ips(log_text, threshold)
-            .into_iter()
-            .map(|(ip, ports)| (ip, Some(crate::portscan::join(&ports))))
-            .collect();
+    let candidates = crate::portscan::scanning_ips(log_text, threshold)
+        .into_iter()
+        .map(|(ip, ports)| Candidate {
+            address: ip,
+            evidence: Some(crate::portscan::join(&ports)),
+        })
+        .collect();
     excluding_known_crawlers(
         db,
         Detector::PortScanners,
@@ -537,7 +545,10 @@ pub fn block_spoofed_crawlers(
     let found = spoofed.len();
     let candidates = spoofed
         .into_iter()
-        .map(|(ip, name)| (ip, Some(name)))
+        .map(|(ip, name)| Candidate {
+            address: ip,
+            evidence: Some(name),
+        })
         .collect();
     add_block_rules(
         db,
@@ -551,19 +562,6 @@ pub fn block_spoofed_crawlers(
     )
 }
 
-/// Finds IPs in `log_text` (an NGINX access log) that requested one of the
-/// configured probe paths (see [`crate::protection::probe_paths`] and
-/// [`accesslog::probe_path_ips`]) and adds a Block rule, expiring after
-/// `ttl_days`, for each one not already covered.
-///
-/// Like [`block_spoofed_crawlers`] and unlike the two behavioural
-/// detectors, there's no threshold: the path list is chosen so that a
-/// single request to any entry is conclusive on its own.
-///
-/// No known-crawler exclusion, deliberately. A search crawler has no
-/// business requesting `/.env` either — if one ever did, that request is
-/// exactly as unwelcome as anyone else's, and unlike the 404-counting
-/// detector there's no risk of mistaking ordinary link-chasing for it.
 /// Blocks every public address that fetched `/robots.txt`.
 ///
 /// Reached only under "humans only" — `Detector::is_enabled` answers for
@@ -590,6 +588,20 @@ pub fn block_robots_txt(
     )
 }
 
+/// Finds IPs in `log_text` (an NGINX access log) that requested one of the
+/// configured probe paths (see [`crate::protection::probe_paths`] and
+/// [`accesslog::probe_path_ips`]) and adds a Block rule, expiring after
+/// `ttl_days`, for each one not already covered.
+///
+/// Like [`block_spoofed_crawlers`] and unlike the two behavioural
+/// detectors, there's no threshold: the path list is chosen so that a
+/// single request to any entry is conclusive on its own.
+///
+/// Through the same known-crawler exclusion as the behavioural detectors
+/// (`excluding_known_crawlers`): anyone can publish a link to `/.env`,
+/// and a crawler follows links — the request then comes from the search
+/// engine's own address, and blocking it would take the site out of the
+/// index at a stranger's wish.
 pub fn block_probe_paths(
     db: &Db,
     ttl_days: i64,
@@ -601,7 +613,10 @@ pub fn block_probe_paths(
     let hits = accesslog::app_probe_path_ips(log_text, &paths, &apps);
     let candidates = hits
         .into_iter()
-        .map(|(ip, path)| (ip, Some(path)))
+        .map(|(ip, path)| Candidate {
+            address: ip,
+            evidence: Some(path),
+        })
         .collect();
     excluding_known_crawlers(
         db,
@@ -626,7 +641,10 @@ pub fn block_injection(
     let hits = accesslog::injection_ips(log_text);
     let candidates = hits
         .into_iter()
-        .map(|(ip, kind)| (ip, Some(kind)))
+        .map(|(ip, kind)| Candidate {
+            address: ip,
+            evidence: Some(kind),
+        })
         .collect();
     excluding_known_crawlers(
         db,
@@ -650,7 +668,10 @@ pub fn block_protocol_probes(
     let hits = accesslog::protocol_probe_ips(log_text, crate::logscan::hosted(db)?);
     let candidates = hits
         .into_iter()
-        .map(|(ip, kind)| (ip, Some(kind)))
+        .map(|(ip, kind)| Candidate {
+            address: ip,
+            evidence: Some(kind),
+        })
         .collect();
     excluding_known_crawlers(
         db,
@@ -684,7 +705,10 @@ pub fn block_honeypot(
     let hits = accesslog::honeypot_ips(log_text, &path);
     let candidates = hits
         .into_iter()
-        .map(|(ip, path)| (ip, Some(path)))
+        .map(|(ip, path)| Candidate {
+            address: ip,
+            evidence: Some(path),
+        })
         .collect();
     excluding_known_crawlers(
         db,
@@ -799,7 +823,10 @@ pub fn block_login_attempts(
     let hosted = crate::logscan::hosted(db)?;
     let candidates = accesslog::login_attempt_ips(log_text, threshold, hosted)
         .into_iter()
-        .map(|(ip, path)| (ip, Some(path)))
+        .map(|(ip, path)| Candidate {
+            address: ip,
+            evidence: Some(path),
+        })
         .collect();
     excluding_known_crawlers(
         db,
@@ -829,7 +856,10 @@ pub fn block_request_rate(
     let window = detector.window_seconds(db)?;
     let candidates = accesslog::request_rate_ips(log_text, per_minute, window, hosted)
         .into_iter()
-        .map(|(ip, count)| (ip, Some(count)))
+        .map(|(ip, count)| Candidate {
+            address: ip,
+            evidence: Some(count),
+        })
         .collect();
     excluding_known_crawlers(
         db,
@@ -859,7 +889,10 @@ pub fn block_robots_violators(
     let candidates = match crate::protection::robots_rules(db)? {
         Some(robots) => accesslog::robots_violator_ips(log_text, &robots)
             .into_iter()
-            .map(|(ip, path)| (ip, Some(path)))
+            .map(|(ip, path)| Candidate {
+                address: ip,
+                evidence: Some(path),
+            })
             .collect(),
         None => Vec::new(),
     };
@@ -886,7 +919,7 @@ pub fn block_robots_violators(
 fn excluding_known_crawlers(
     db: &Db,
     detector: Detector,
-    candidates: Vec<(String, Option<String>)>,
+    candidates: Vec<Candidate>,
     ttl_days: i64,
     trigger: Trigger<'_>,
 ) -> Result<ScanBlockOutcome> {
@@ -898,12 +931,12 @@ fn excluding_known_crawlers(
     for candidate in candidates {
         // A range, which is what a subnet convicted as a whole arrives
         // as, is a crawler's if any part of it is.
-        let crawler = if candidate.0.contains('/') {
+        let crawler = if candidate.address.contains('/') {
             crawler_ranges
                 .iter()
-                .any(|range| ipranges::cidrs_overlap(range, &candidate.0))
+                .any(|range| ipranges::cidrs_overlap(range, &candidate.address))
         } else {
-            known_crawler_match(&crawler_ranges, &candidate.0)
+            known_crawler_match(&crawler_ranges, &candidate.address)
         };
         if crawler {
             skipped_known_crawlers += 1;
@@ -1034,11 +1067,23 @@ impl<'a> Trigger<'a> {
     }
 }
 
+/// One address a detector convicted, with what it matched where it said
+/// — the path, the payload's name, the crawler claimed, the ports
+/// tried — which is what its block records as evidence. `None` where the
+/// detector said nothing beyond the address itself.
+struct Candidate {
+    address: String,
+    evidence: Option<String>,
+}
+
 /// Candidates the detector said nothing more about.
-fn unhinted(addresses: Vec<String>) -> Vec<(String, Option<String>)> {
+fn unhinted(addresses: Vec<String>) -> Vec<Candidate> {
     addresses
         .into_iter()
-        .map(|address| (address, None))
+        .map(|address| Candidate {
+            address,
+            evidence: None,
+        })
         .collect()
 }
 
@@ -1116,7 +1161,7 @@ fn add_block_rules(
     db: &Db,
     detector: Detector,
     found: usize,
-    kept: Vec<(String, Option<String>)>,
+    kept: Vec<Candidate>,
     skipped_known_crawlers: usize,
     crawler_exclusion_active: bool,
     ttl_days: i64,
@@ -1125,9 +1170,10 @@ fn add_block_rules(
     // Never a CDN's edge, whichever detector found it: behind the CDN,
     // blocking one blocks every visitor routed through it. Counted with
     // the crawlers, the other published ranges nothing here blocks.
-    let (edges, kept): (Vec<_>, Vec<_>) = kept
-        .into_iter()
-        .partition(|(ip, _)| crate::cdn::is_edge(ip.split('/').next().unwrap_or(ip)));
+    let (edges, kept): (Vec<_>, Vec<_>) =
+        kept.into_iter().partition(|Candidate { address, .. }| {
+            crate::cdn::is_edge(address.split('/').next().unwrap_or(address))
+        });
     let skipped_known_crawlers = skipped_known_crawlers + edges.len();
     // One transaction for the whole pass: a first scan of a busy log can
     // block hundreds of addresses, and each insert (and the evidence it
@@ -1152,7 +1198,7 @@ fn add_block_rules_now(
     db: &Db,
     detector: Detector,
     found: usize,
-    kept: Vec<(String, Option<String>)>,
+    kept: Vec<Candidate>,
     skipped_known_crawlers: usize,
     crawler_exclusion_active: bool,
     ttl_days: i64,
@@ -1194,13 +1240,24 @@ fn add_block_rules_now(
         .collect();
     let unblocked_ranges: Vec<&String> = unblocked.iter().filter(|a| a.contains('/')).collect();
 
-    let items: HashMap<String, Option<String>> = kept.iter().cloned().collect();
-    let kept: Vec<String> = kept.into_iter().map(|(address, _)| address).collect();
+    let items: HashMap<String, Option<String>> = kept
+        .iter()
+        .map(|candidate| (candidate.address.clone(), candidate.evidence.clone()))
+        .collect();
+    let kept: Vec<String> = kept
+        .into_iter()
+        .map(|Candidate { address, .. }| address)
+        .collect();
     // The log lines behind the candidates, when the whole log was given.
     let lines = match log_text {
         Some(text) if !dry_run => {
-            let observed: Vec<(String, Option<String>)> =
-                items.iter().map(|(a, i)| (a.clone(), i.clone())).collect();
+            let observed: Vec<crate::trigger::Observed> = items
+                .iter()
+                .map(|(address, hint)| crate::trigger::Observed {
+                    address: address.clone(),
+                    hint: hint.clone(),
+                })
+                .collect();
             crate::trigger::evidence_for(detector, text, &observed)
         }
         _ => HashMap::new(),

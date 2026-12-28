@@ -57,12 +57,27 @@ thread_local! {
     static DEPTH: Cell<u32> = const { Cell::new(0) };
 }
 
+/// What a guard holds. The three cases used to share one `Option<File>`,
+/// which made `None` mean both "nested" and "not locked".
+enum State {
+    /// The lock is held through this descriptor until the guard drops.
+    /// The field is never read: keeping the descriptor, and so the
+    /// `flock`, open is the whole point of holding it.
+    #[allow(dead_code)]
+    Held(File),
+    /// An outer guard on this thread holds the lock; this one holds
+    /// nothing of its own.
+    Nested,
+    /// The lock file could not be opened, so the apply proceeds
+    /// unlocked, as every release before this one did.
+    Unlocked,
+}
+
 /// The lock, held until this is dropped.
 #[must_use = "the lock is released as soon as the guard is dropped"]
 pub struct ApplyLock {
-    // Kept only to keep the descriptor, and so the lock, open. `None` for
-    // a nested guard, which holds nothing of its own.
-    _file: Option<File>,
+    // Kept only to keep the descriptor, and so the lock, open.
+    _state: State,
 }
 
 impl Drop for ApplyLock {
@@ -144,13 +159,17 @@ pub fn hold() -> anyhow::Result<ApplyLock> {
 pub fn hold_at(path: &Path, wait: Duration) -> anyhow::Result<ApplyLock> {
     if DEPTH.with(Cell::get) > 0 {
         DEPTH.with(|depth| depth.set(depth.get() + 1));
-        return Ok(ApplyLock { _file: None });
+        return Ok(ApplyLock {
+            _state: State::Nested,
+        });
     }
     let file = match open(path) {
         Ok(file) => file,
         Err(_) => {
             DEPTH.with(|depth| depth.set(1));
-            return Ok(ApplyLock { _file: None });
+            return Ok(ApplyLock {
+                _state: State::Unlocked,
+            });
         }
     };
     let deadline = Instant::now() + wait;
@@ -171,7 +190,9 @@ pub fn hold_at(path: &Path, wait: Duration) -> anyhow::Result<ApplyLock> {
     }
     record_holder(&file);
     DEPTH.with(|depth| depth.set(1));
-    Ok(ApplyLock { _file: Some(file) })
+    Ok(ApplyLock {
+        _state: State::Held(file),
+    })
 }
 
 fn open(path: &Path) -> std::io::Result<File> {

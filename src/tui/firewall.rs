@@ -16,16 +16,19 @@
  */
 
 //! The Firewall screen: a live, actionable view of what's
-//! currently hitting the server, split into two panels — "Failed SSH
-//! logins" and "Top user agents" — each ranked by count with a bar, and
-//! tagged `NOT BLOCKED` (dim), `BLOCKED` (red) or `BLOCKLIST` (yellow).
+//! currently hitting the server, in three panels — "Failed SSH logins"
+//! and "Top user agents", each ranked by count with a bar and tagged
+//! `NOT BLOCKED` (dim), `BLOCKED` (red) or `BLOCKLIST` (yellow), plus a
+//! "Trusted" list of the addresses and user agents that are never blocked.
 //! `Tab`/`Shift+Tab` switch which panel `Up`/`Down` (or `j`/`k`) move
-//! through; `i` opens a detail popup for the selected row — see
-//! [`crate::ipdetail`] and [`crate::uadetail`] for what each of the two
-//! can honestly say; `y` copies the selected row; `R` re-reads the log; `f` cycles a
-//! shared display filter (All / Not blocked only / Blocked only) applied to
-//! both panels; `Enter` toggles the selected row's block state — blocks a
-//! `NOT BLOCKED` row, unblocks a `BLOCKED` one. All of this is storage-only,
+//! through; `i` opens a detail popup for the selected row of the two
+//! traffic panels — see [`crate::ipdetail`] and [`crate::uadetail`] for
+//! what each can honestly say; `y` copies the selected row; `R` re-reads
+//! the log; `f` cycles a shared display filter (All / Not blocked only /
+//! Blocked only) applied to the two traffic panels; `Enter` toggles the
+//! selected row's block state — blocks a `NOT BLOCKED` row, unblocks a
+//! `BLOCKED` one — and on the Trusted panel untrusts the selected entry
+//! (its first row opens the field for adding one). All of this is storage-only,
 //! same as everywhere else in this codebase: (un)blocking an IP only adds
 //! or removes a `firewall_rules` row (`render-firewall`, then applying the
 //! script, is what actually enforces it — and its lockout-safety check
@@ -50,7 +53,7 @@
 //! tally) won't show up here; this panel is about traffic that's *getting
 //! through*, not a complete traffic log.
 //!
-//! Both panels use the same `RowStatus`: `Pending` (no block on file yet,
+//! The two traffic panels use the same `RowStatus`: `Pending` (no block on file yet,
 //! rendered as "NOT BLOCKED") or `Blocked` (`until: Some(t)` for a temporary
 //! `firewall_rules` block — e.g. one `run-detector ssh-scanners` already added — `None`
 //! for permanent). Only the SSH panel can show a temporary `Blocked`; a
@@ -333,7 +336,7 @@ impl Firewall {
                         "Enter blocks it for good, or lifts its block; T trusts it, so nothing \
                          ever blocks it; i shows which lists and country it is in.",
                     )
-                    .takes_effect(false),
+                    .firewall_takes_effect(false),
                 None => Explanation::new("Failed SSH logins").para(
                     "Addresses that failed to log in over SSH in the last week, most attempts \
                      first. The SSH scanners detector, on the Dashboard, blocks the busiest on \
@@ -356,7 +359,7 @@ impl Firewall {
                         "Enter blocks it on every site, or lifts the block; T trusts it, so \
                          the web server never blocks it; i shows which bot list matches it.",
                     )
-                    .takes_effect(false),
+                    .firewall_takes_effect(false),
                 None => Explanation::new("Top user agents").para(
                     "The user agents behind the requests the web server answered, most first. \
                      A client chooses its own, so it says who a client claims to be, not who \
@@ -372,7 +375,7 @@ impl Firewall {
                              the web server never blocks it, and the detectors skip it.",
                         )
                         .para("Enter stops trusting it.")
-                        .takes_effect(false)
+                        .firewall_takes_effect(false)
                 }
                 Some(crate::dynamic::TrustedEntry::UserAgent(agent)) => {
                     Explanation::new(agent.clone())
@@ -387,7 +390,7 @@ impl Firewall {
                              address. Trust the address for that.",
                         )
                         .para("Enter stops trusting it.")
-                        .takes_effect(false)
+                        .firewall_takes_effect(false)
                 }
                 None => Explanation::new("Trust an address or user agent").para(
                     "Enter types one in: an address (203.0.113.7), a range \
@@ -1279,12 +1282,6 @@ fn panel_title(name: &str, total: usize, filter: &str) -> String {
     }
 }
 
-/// A list's items, or a single dimmed line saying why there are none.
-///
-/// An empty bordered box reads as "this is broken", not as "nothing to
-/// show" — and on this screen the second is the *good* outcome, so it is
-/// worth saying out loud. NGINX already does this for its own
-/// empty list; this is the same idea.
 /// What a row's tag means, in a sentence: `what` is "address" or "user
 /// agent".
 fn status_meaning(status: RowStatus, what: &str) -> String {
@@ -1317,6 +1314,12 @@ fn status_meaning(status: RowStatus, what: &str) -> String {
     }
 }
 
+/// A list's items, or a single dimmed line saying why there are none.
+///
+/// An empty bordered box reads as "this is broken", not as "nothing to
+/// show" — and on this screen the second is the *good* outcome, so it is
+/// worth saying out loud. NGINX already does this for its own
+/// empty list; this is the same idea.
 fn empty_or(items: Vec<ListItem<'static>>, message: &str) -> Vec<ListItem<'static>> {
     if items.is_empty() {
         vec![ListItem::new(Line::from(message.to_string()).dim())]
@@ -1875,7 +1878,7 @@ mod tests {
         screen
             .handle_key(KeyEvent::from(KeyCode::Char('f')), &db, &mut message)
             .unwrap();
-        assert_eq!(screen.filter, Filter::PendingOnly);
+        assert_eq!(screen.filter, Filter::NotBlockedOnly);
 
         screen
             .handle_key(KeyEvent::from(KeyCode::Char('f')), &db, &mut message)
@@ -2150,7 +2153,7 @@ mod tests {
         screen
             .handle_key(KeyEvent::from(KeyCode::Char('f')), &db, &mut message)
             .unwrap();
-        assert_eq!(screen.filter, Filter::PendingOnly);
+        assert_eq!(screen.filter, Filter::NotBlockedOnly);
         // Only one row is visible under this filter now, so the selection
         // must have been pulled back to index 0.
         assert_eq!(screen.ssh_state.selected(), Some(0));

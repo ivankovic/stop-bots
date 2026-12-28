@@ -274,16 +274,19 @@ const BROWSERS: [&str; 7] = [
 ];
 
 /// Whether `pattern` matches a browser people use ([`BROWSERS`]), as the
-/// web server would match it.
+/// web server would match it. The invariant [`keeps_pattern`] enforces
+/// with it: no pattern that reaches the database may match any
+/// `BROWSERS` entry — one that did would block every real visitor.
 ///
-/// `nginx::pattern_problem` refuses a pattern that matches nearly
-/// nothing, which is a mistake's shape. `Mozilla`, `AppleWebKit` and
-/// `Chrome/` are none of that: each is a well-formed name with plenty of
-/// letters, each passes `nginx -t`, and each in a list of scanners is a
-/// 403 for every visitor the site has, applied within the hour where
-/// applying is automatic. A list that is wrong, or that someone else got
-/// to write, is the only thing that would ever carry one, so it is left
-/// out where the list is read.
+/// The danger here is the opposite of the one `nginx::pattern_problem`
+/// refuses: it targets a pattern that matches nearly nothing, a
+/// mistake's shape; this one targets a pattern that matches everyone.
+/// `Mozilla`, `AppleWebKit` and `Chrome/` are well-formed names with
+/// plenty of letters, each passes `nginx -t`, and each in a list of
+/// scanners is a 403 for every visitor the site has, applied within the
+/// hour where applying is automatic. A list that is wrong, or that
+/// someone else got to write, is the only thing that would ever carry
+/// one, so it is left out where the list is read.
 ///
 /// A pattern [`crate::uaregex`] cannot read is compared as the screens
 /// compare one: by its unescaped alternatives, as substrings.

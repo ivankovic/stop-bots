@@ -102,10 +102,10 @@ pub enum AppEvent {
     /// happens on the main thread, same as a log pass's and for the same
     /// reason.
     SshLogRead { text: Option<String> },
-    /// The background `nginx -t` + `systemctl reload nginx` that follows a
-    /// NGINX apply has finished (see `App::start_nginx_reload`). `Err`
-    /// carries the stringified failure, `anyhow::Error` not being `Clone`.
-    NginxReloaded { result: Result<(), String> },
+    /// The background test + reload that follows a web server apply has
+    /// finished (see `App::start_web_server_reload`). `Err` carries the
+    /// stringified failure, `anyhow::Error` not being `Clone`.
+    WebServerReloaded { result: Result<(), String> },
     /// A background firewall render has finished (see
     /// `App::start_firewall_render`): what the guard found, and what was
     /// written and applied, for the main thread to record — the `Db`

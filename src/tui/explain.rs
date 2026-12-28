@@ -85,9 +85,9 @@ impl Explanation {
         }
     }
 
-    /// When a change here reaches the host: the sentence that answers
+    /// When a change here reaches the firewall: the sentence that answers
     /// "did that just do something?", which every setting raises.
-    pub fn takes_effect(self, auto_apply: bool) -> Self {
+    pub fn firewall_takes_effect(self, auto_apply: bool) -> Self {
         self.push(
             Line::from(if auto_apply {
                 "Auto-apply is on: a change here reaches the firewall within minutes."
@@ -270,7 +270,10 @@ impl Explain {
 }
 
 /// How many rows `lines` take wrapped to `width`, roughly as `Paragraph`
-/// wraps them: by width, not by word, which can only overcount.
+/// wraps them: each line's total width divided by `width`, rounded up.
+/// That measures width, not words, so it is only an estimate — word
+/// wrapping leaves unused space at the end of a row that this cannot
+/// see: three 6-char words at width 10 need 3 rows, and this returns 2.
 fn wrapped_height(lines: &[Line<'_>], width: u16) -> u16 {
     let width = width.max(1) as usize;
     lines
@@ -307,7 +310,7 @@ mod tests {
                 .para("Blocks an address that sends many different user agents.")
                 .now("off.")
                 .warn("Can catch real people.")
-                .takes_effect(false),
+                .firewall_takes_effect(false),
             ("Automatic", vec![("Space", "on/off"), ("Enter", "change")]),
         )
     }

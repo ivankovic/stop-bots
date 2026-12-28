@@ -49,6 +49,14 @@ struct Request {
     user_agent: String,
 }
 
+/// One address a detector observed, with what it said it matched — the
+/// path, the payload's name, the crawler claimed — where it said
+/// anything beyond the address itself.
+pub struct Observed {
+    pub address: String,
+    pub hint: Option<String>,
+}
+
 /// The evidence line for each of `observed` (addresses as the detector saw
 /// them, each with what the detector said it matched, if it said) in
 /// `log_text`, keyed by address. An address with no suitable line is left
@@ -56,15 +64,15 @@ struct Request {
 pub fn evidence_for(
     detector: Detector,
     log_text: &str,
-    observed: &[(String, Option<String>)],
+    observed: &[Observed],
 ) -> HashMap<String, String> {
     let wanted: HashMap<IpAddr, (&String, Option<&str>)> = observed
         .iter()
-        .filter_map(|(address, hint)| {
+        .filter_map(|entry| {
             // By unit, as evidence is kept: for IPv6 the detector names a
             // /64, and any address in it wrote the line that is wanted.
-            let unit = crate::evidence::unit(address.parse().ok()?);
-            Some((unit, (address, hint.as_deref())))
+            let unit = crate::evidence::unit(entry.address.parse().ok()?);
+            Some((unit, (&entry.address, entry.hint.as_deref())))
         })
         .collect();
     if wanted.is_empty() {
@@ -193,35 +201,71 @@ fn parse_request(line: &str) -> Option<Request> {
 fn parse_combined(line: &str) -> Option<Request> {
     let quoted: Vec<&str> = line.split('"').collect();
     let npmplus = line.trim_start().starts_with('[');
-    let mut prefix = quoted.first()?.split_whitespace();
-    let ip = if npmplus {
-        prefix.nth_back(1)
+    let ip = address_of(quoted.first()?, npmplus)?;
+    let request = request_of(&quoted)?;
+    let status = status_of(&quoted)?;
+    // NPMplus's released format leaves everything after the request
+    // unquoted, so there are no further quoted fields to read the
+    // referer and user agent from.
+    let (referer, user_agent) = if npmplus && quoted.len() == 3 {
+        npmplus_tail(quoted[2])
     } else {
-        prefix.next()
-    }?
-    .parse()
-    .ok()?;
-    let request = quoted.get(1)?.to_string();
-    let status = quoted.get(2)?.split_whitespace().next()?.to_string();
-    if npmplus && quoted.len() == 3 {
-        let mut tail = quoted[2].trim().splitn(5, ' ').skip(3);
-        return Some(Request {
-            ip,
-            path: path_of(&request),
-            request,
-            status,
-            referer: tail.next().map(str::to_string),
-            user_agent: tail.next().unwrap_or_default().trim().to_string(),
-        });
-    }
+        combined_tail(&quoted)
+    };
     Some(Request {
         ip,
         path: path_of(&request),
         request,
         status,
-        referer: quoted.get(3).map(|r| r.to_string()),
-        user_agent: quoted.get(5).map(|u| u.to_string()).unwrap_or_default(),
+        referer,
+        user_agent,
     })
+}
+
+/// The client address: in the combined layout the first word before the
+/// request; in NPMplus's, which logs `[<time>] <host>` ahead of it, the
+/// second word back from the request.
+fn address_of(before_request: &str, npmplus: bool) -> Option<IpAddr> {
+    let mut words = before_request.split_whitespace();
+    let word = if npmplus {
+        words.nth_back(1)
+    } else {
+        words.next()
+    }?;
+    word.parse().ok()
+}
+
+/// The request line: the first quoted field.
+fn request_of(quoted: &[&str]) -> Option<String> {
+    quoted.get(1).map(|request| request.to_string())
+}
+
+/// The status: the first word after the request's closing quote.
+fn status_of(quoted: &[&str]) -> Option<String> {
+    quoted.get(2)?.split_whitespace().next().map(str::to_string)
+}
+
+/// The referer and user agent in the combined layout: the third and
+/// fifth quoted fields (the fourth is the space between them).
+fn combined_tail(quoted: &[&str]) -> (Option<String>, String) {
+    (
+        quoted.get(3).map(|referer| referer.to_string()),
+        quoted
+            .get(5)
+            .map(|agent| agent.to_string())
+            .unwrap_or_default(),
+    )
+}
+
+/// The referer and user agent in NPMplus's released format, unquoted
+/// after the request: `<status> <body_bytes> <bytes>` are skipped, the
+/// referer is the next word, and the user agent is the rest of the line.
+fn npmplus_tail(after_request: &str) -> (Option<String>, String) {
+    let mut tail = after_request.trim().splitn(5, ' ').skip(3);
+    (
+        tail.next().map(str::to_string),
+        tail.next().unwrap_or_default().trim().to_string(),
+    )
 }
 
 /// A JSON `log_format` keyed by NGINX's variable names, as `accesslog`
@@ -272,7 +316,15 @@ mod tests {
     }
 
     fn evidence(detector: Detector, log: &str, ip: &str) -> Option<String> {
-        evidence_for(detector, log, &[(ip.to_string(), None)]).remove(ip)
+        evidence_for(
+            detector,
+            log,
+            &[Observed {
+                address: ip.to_string(),
+                hint: None,
+            }],
+        )
+        .remove(ip)
     }
 
     #[test]
@@ -286,7 +338,10 @@ mod tests {
         let hinted = evidence_for(
             Detector::ProbePaths,
             &log,
-            &[("203.0.113.5".into(), Some("/.git/config".into()))],
+            &[Observed {
+                address: "203.0.113.5".into(),
+                hint: Some("/.git/config".into()),
+            }],
         );
         assert_eq!(
             hinted.get("203.0.113.5").map(String::as_str),
@@ -397,6 +452,14 @@ mod tests {
     #[test]
     fn only_the_addresses_asked_about_are_looked_for() {
         let log = line("203.0.113.5", "GET /.env HTTP/1.1", 404, "x");
-        assert!(evidence_for(Detector::ProbePaths, &log, &[("192.0.2.1".into(), None)]).is_empty());
+        assert!(evidence_for(
+            Detector::ProbePaths,
+            &log,
+            &[Observed {
+                address: "192.0.2.1".into(),
+                hint: None,
+            }],
+        )
+        .is_empty());
     }
 }

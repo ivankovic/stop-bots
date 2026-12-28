@@ -15,11 +15,19 @@
  *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-//! IP-range data, as opposed to `botlist`'s user-agent data: published
-//! crawler CIDR lists (Google, Bing, OpenAI's GPTBot) and, separately,
-//! IPdeny's per-country CIDR blocks. Both end up feeding
-//! `Db::derived_block_addresses`, which `main.rs::render_firewall` layers
-//! on top of the admin-managed `firewall_rules` table.
+//! IP-range data, as opposed to `botlist`'s user-agent data: four
+//! families of CIDR lists, each fetched, parsed and stored here, all of
+//! them ending up in `Db::derived_firewall_entries`, which
+//! [`crate::firewall::derived_firewall_rules`] turns into synthetic rules
+//! layered on top of the admin-managed `firewall_rules` table:
+//!
+//! - this module itself: published crawler CIDR lists (Google, Bing,
+//!   OpenAI's GPTBot) via [`IpRangeSourceKind`], and IPdeny's per-country
+//!   CIDR blocks;
+//! - [`reputation`]: third-party abuse feeds and cloud providers'
+//!   published address space, each with its own on/off switch;
+//! - [`hosting`]: whole hosting providers by ASN, cut out of the iptoasn
+//!   routing table.
 //!
 //! Unlike `botlist`'s three sources, Google, Bing and GPTBot all publish the
 //! *exact same* JSON shape (`{"prefixes": [{"ipv4Prefix": "..."} |

@@ -328,62 +328,78 @@ struct AuthLine<'a> {
 /// the log.
 fn parse_auth_line(line: &str) -> Option<AuthLine<'_>> {
     let message = sshd_message(line)?;
-    if let Some(rest) = GAVE_UP
+    // Each shape sshd writes, tried in turn. The openings are mutually
+    // exclusive, so a shape that matches its opening and then fails to
+    // parse is a line to refuse, not one to try the next shape on.
+    parse_gave_up(message)
+        .or_else(|| parse_max_tries(message))
+        .or_else(|| parse_login(message, "Accepted ", AuthKind::Accepted))
+        .or_else(|| parse_login(message, "Failed ", AuthKind::Failed))
+        .or_else(|| parse_invalid_user(message))
+}
+
+/// `Connection closed by authenticating user <user> <ip> port <n>` and the
+/// `Disconnected from` form: `<user> <ip> port <n>`, with no `from` — the
+/// address is the word before the last ` port `, and everything left of
+/// it the user's.
+fn parse_gave_up(message: &str) -> Option<AuthLine<'_>> {
+    let rest = GAVE_UP
         .iter()
-        .find_map(|opening| message.strip_prefix(opening))
-    {
-        // `<user> <ip> port <n>`, with no `from`: the address is the word
-        // before the last ` port `, and everything left of it the user's.
-        let (head, _) = split_port(rest, rest.rfind(" port ")?)?;
-        let (user, ip) = head.rsplit_once(' ').unwrap_or(("", head));
-        return Some(AuthLine {
-            kind: AuthKind::GaveUp,
-            user,
-            ip: ip.parse::<IpAddr>().ok()?.to_canonical(),
-        });
-    }
-    let max_tries = message
+        .find_map(|opening| message.strip_prefix(opening))?;
+    let (head, _) = split_port(rest, rest.rfind(" port ")?)?;
+    let (user, ip) = head.rsplit_once(' ').unwrap_or(("", head));
+    Some(AuthLine {
+        kind: AuthKind::GaveUp,
+        user,
+        ip: ip.parse::<IpAddr>().ok()?.to_canonical(),
+    })
+}
+
+/// `maximum authentication attempts exceeded for [invalid user ]<user>
+/// from <ip> port <n> ssh2 [preauth]`, at error level, so newer sshds put
+/// `error: ` in front. Counted as a failure.
+fn parse_max_tries(message: &str) -> Option<AuthLine<'_>> {
+    let rest = message
         .strip_prefix("error: ")
         .unwrap_or(message)
-        .strip_prefix(MAX_TRIES);
-    if let Some(rest) = max_tries {
-        let (user, ip) = split_address(rest)?;
-        return Some(AuthLine {
-            kind: AuthKind::Failed,
-            user: user.strip_prefix("invalid user ").unwrap_or(user),
-            ip,
-        });
-    }
-    let (kind, rest) = if let Some(rest) = message.strip_prefix("Accepted ") {
-        (AuthKind::Accepted, rest)
-    } else if let Some(rest) = message.strip_prefix("Failed ") {
-        (AuthKind::Failed, rest)
-    } else {
-        (
-            AuthKind::InvalidUser,
-            message.strip_prefix("Invalid user ")?,
-        )
-    };
+        .strip_prefix(MAX_TRIES)?;
+    let (user, ip) = split_address(rest)?;
+    Some(AuthLine {
+        kind: AuthKind::Failed,
+        user: user.strip_prefix("invalid user ").unwrap_or(user),
+        ip,
+    })
+}
 
+/// `Accepted <method> for <user> from <ip> port <n> …` and the `Failed`
+/// form. The method is sshd's own and has no spaces (`password`,
+/// `keyboard-interactive/pam`), so the first space ends it whatever the
+/// username holds.
+fn parse_login<'a>(message: &'a str, opening: &str, kind: AuthKind) -> Option<AuthLine<'a>> {
+    let rest = message.strip_prefix(opening)?;
     let (head, ip) = split_address(rest)?;
+    let (method, after) = head.split_once(' ')?;
+    let user = after.strip_prefix("for ")?;
+    if method.is_empty() {
+        return None;
+    }
     let user = match kind {
-        AuthKind::InvalidUser | AuthKind::GaveUp => head,
-        AuthKind::Accepted | AuthKind::Failed => {
-            // `<method> for <user>`. The method is sshd's own and has no
-            // spaces (`password`, `keyboard-interactive/pam`), so the first
-            // space ends it whatever the username holds.
-            let (method, after) = head.split_once(' ')?;
-            let user = after.strip_prefix("for ")?;
-            if method.is_empty() {
-                return None;
-            }
-            match kind {
-                AuthKind::Failed => user.strip_prefix("invalid user ").unwrap_or(user),
-                _ => user,
-            }
-        }
+        AuthKind::Failed => user.strip_prefix("invalid user ").unwrap_or(user),
+        _ => user,
     };
     Some(AuthLine { kind, user, ip })
+}
+
+/// `Invalid user <user> from <ip> port <n> …`: the user is the whole
+/// head, spaces and all.
+fn parse_invalid_user(message: &str) -> Option<AuthLine<'_>> {
+    let rest = message.strip_prefix("Invalid user ")?;
+    let (user, ip) = split_address(rest)?;
+    Some(AuthLine {
+        kind: AuthKind::InvalidUser,
+        user,
+        ip,
+    })
 }
 
 /// Splits `<head> from <ip> port <n>[ <tail>]` at its *last* ` from `,

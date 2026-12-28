@@ -17,14 +17,16 @@
 
 //! The host's own settings, in `/etc/stop-bots/host.conf`.
 //!
-//! Five settings say what root runs and where root writes and reads: the
-//! NGINX test and reload commands, the NGINX config root, and the two
-//! logs. They used to be rows in the database (`nginx:test_command`,
-//! `nginx:reload_command`, `nginx:root`, `logs:access_path`,
-//! `logs:ssh_path`), and the database is a file other software can write
-//! — a release with the web console gave it to the console's own
-//! unprivileged user. A row written there must not decide what a root
-//! process executes, so these live in a file only root can write.
+//! The settings say what root runs and where root writes and reads: each
+//! supported web server's test and reload commands and config root (NGINX,
+//! Apache, Traefik, NPMplus), the access, SSH and kernel logs, and the
+//! container runtime. They used to be rows in the database
+//! (`nginx:test_command`, `nginx:reload_command`, `nginx:root`,
+//! `logs:access_path`, `logs:ssh_path`), and the database is a file other
+//! software can write — a release with the web console gave it to the
+//! console's own unprivileged user. A row written there must not decide
+//! what a root process executes, so these live in a file only root can
+//! write.
 //!
 //! The format is one `key = value` per line, `#` comments and blank lines
 //! ignored. An unknown key or a line that is not `key = value` is an
@@ -128,7 +130,7 @@ pub struct HostConf {
     pub npmplus_reload_command: Option<String>,
     /// NPMplus's data directory, the one its container has at `/data`.
     pub npmplus_root: Option<PathBuf>,
-    /// The NGINX access log.
+    /// The web server's access log, which the detectors read.
     pub access_log: Option<PathBuf>,
     /// The SSH log, which the lockout guard reads.
     pub ssh_log: Option<PathBuf>,
@@ -232,34 +234,25 @@ impl HostConf {
             no_control_characters(command)?;
             crate::webserver::split_command(command)?;
         }
+        // Every path field except the two logs that can name the journal
+        // instead: those are validated separately below.
         for path in [
             &self.nginx_root,
             &self.apache_root,
             &self.traefik_root,
             &self.npmplus_root,
             &self.access_log,
-            &self.ssh_log,
-            &self.kernel_log,
             &self.container_runtime,
         ]
         .into_iter()
         .flatten()
         {
-            let text = path
-                .to_str()
-                .with_context(|| format!("{} is not UTF-8", path.display()))?;
-            no_control_characters(text)?;
-            // The one value that is not a path: the journal, by name, for
-            // the two logs that can be read from it (see
-            // `sshlog::SshSource::Journal`).
-            let journal = text == crate::sshlog::JOURNAL_KEYWORD
-                && [&self.ssh_log, &self.kernel_log]
-                    .into_iter()
-                    .flatten()
-                    .any(|log| std::ptr::eq(log, path));
-            if !path.is_absolute() && !journal {
-                bail!("{} is not an absolute path", path.display());
-            }
+            validate_path(path, false)?;
+        }
+        // The SSH and kernel logs may name the journal instead of a path
+        // (see `sshlog::SshSource::Journal`).
+        for path in [&self.ssh_log, &self.kernel_log].into_iter().flatten() {
+            validate_path(path, true)?;
         }
         Ok(())
     }
@@ -417,6 +410,21 @@ fn path_text(path: &Option<PathBuf>) -> Option<String> {
 fn no_control_characters(value: &str) -> Result<()> {
     if value.chars().any(char::is_control) {
         bail!("{value:?} holds a control character");
+    }
+    Ok(())
+}
+
+/// Checks one path-valued setting: UTF-8, no control characters, and
+/// absolute — unless `allow_journal` and the value is the journal keyword
+/// (see `sshlog::SshSource::Journal`), the one value that is not a path.
+fn validate_path(path: &Path, allow_journal: bool) -> Result<()> {
+    let text = path
+        .to_str()
+        .with_context(|| format!("{} is not UTF-8", path.display()))?;
+    no_control_characters(text)?;
+    let journal = allow_journal && text == crate::sshlog::JOURNAL_KEYWORD;
+    if !path.is_absolute() && !journal {
+        bail!("{} is not an absolute path", path.display());
     }
     Ok(())
 }

@@ -493,15 +493,17 @@ async fn run() -> Result<()> {
             reset_breaker,
         }) => egress_cmd::set_containment(
             db,
-            auto,
-            containers,
-            users,
-            container_action,
-            user_action,
-            never_contain,
-            may_contain,
-            breaker_max,
-            reset_breaker,
+            egress_cmd::ContainmentChanges {
+                auto,
+                containers,
+                users,
+                container_action,
+                user_action,
+                never_contain,
+                may_contain,
+                breaker_max,
+                reset_breaker,
+            },
         ),
         Some(Command::Contain {
             container,
@@ -738,18 +740,6 @@ async fn run_tui(
     result
 }
 
-/// Runs one batch pass and turns its report into output and an exit
-/// status.
-///
-/// Quiet on success on purpose: this is built to sit in a crontab, and
-/// `cron` mails the owner anything a job prints. A nightly run that says
-/// nothing is a nightly run nobody has to read. `--verbose` prints every
-/// step, which is what a first run by hand wants.
-///
-/// Failures go to stderr and set a non-zero exit status, so they are
-/// visible whichever way the job is wired up.
-/// Where `batch` writes its firewall script when not told otherwise.
-///
 /// Prints the health report, and exits non-zero if anything is critical.
 ///
 /// The exit status is the point: this is meant to go in a monitoring check
@@ -897,6 +887,17 @@ fn confirm_with(apply: bool, no_confirm: bool, secs: u64) -> Option<std::time::D
         .then(|| std::time::Duration::from_secs(secs))
 }
 
+/// Runs one batch pass and turns its report into output and an exit
+/// status.
+///
+/// Quiet on success on purpose: this is built to sit in a crontab, and
+/// `cron` mails the owner anything a job prints. A nightly run that says
+/// nothing is a nightly run nobody has to read. `--verbose` prints every
+/// step, which is what a first run by hand wants.
+///
+/// Failures go to stderr and set a non-zero exit status, so they are
+/// visible whichever way the job is wired up.
+/// Where `batch` writes its firewall script when not told otherwise.
 async fn run_batch(db_path: Option<PathBuf>, request: BatchRequest, verbose: bool) -> Result<()> {
     let db = open_db(db_path)?;
     let host = host_settings()?;
@@ -1793,8 +1794,10 @@ fn preview_impossible_user_agents(
     db_path: Option<PathBuf>,
     access_log: Option<PathBuf>,
 ) -> Result<()> {
-    let db = open_db(db_path)?;
-    let log_text = read_access_log(&db, access_log.as_deref())?;
+    // Opened for its side effects — the database is created and the host
+    // settings migrated out of it — not for anything this command reads.
+    let _db = open_db(db_path)?;
+    let log_text = read_access_log(access_log.as_deref())?;
     let preview = stop_bots::impossible_ua::preview(&log_text);
     say!(
         "Of {} request(s) in the log, the impossible-user-agent rule would have turned away \
@@ -1941,7 +1944,7 @@ fn list_turned_away(
 ) -> Result<()> {
     let db = open_db(db_path)?;
     let response = db.get_block_response()?;
-    let log_text = read_access_log(&db, access_log.as_deref())?;
+    let log_text = read_access_log(access_log.as_deref())?;
     let turned_away =
         stop_bots::accesslog::turned_away_user_agents(&log_text, response.status_code());
 
@@ -3929,30 +3932,37 @@ fn run_detector(
                 Some(days) => days,
                 None => detector.ttl_days(&db)?,
             };
-            let log_text = read_access_log(&db, access_log.as_deref())?;
-            use stop_bots::scanblock as sb;
+            let log_text = read_access_log(access_log.as_deref())?;
+            use stop_bots::scanblock;
             let outcome = match detector {
-                Detector::Injection => sb::block_injection(&db, ttl_days, &log_text, dry_run)?,
-                Detector::ProtocolProbes => {
-                    sb::block_protocol_probes(&db, ttl_days, &log_text, dry_run)?
+                Detector::Injection => {
+                    scanblock::block_injection(&db, ttl_days, &log_text, dry_run)?
                 }
-                Detector::RobotsTxt => sb::block_robots_txt(&db, ttl_days, &log_text, dry_run)?,
+                Detector::ProtocolProbes => {
+                    scanblock::block_protocol_probes(&db, ttl_days, &log_text, dry_run)?
+                }
+                Detector::RobotsTxt => {
+                    scanblock::block_robots_txt(&db, ttl_days, &log_text, dry_run)?
+                }
                 Detector::AssetRatio => {
-                    sb::block_asset_ratio(&db, ttl_days, &log_text, threshold, dry_run)?
+                    scanblock::block_asset_ratio(&db, ttl_days, &log_text, threshold, dry_run)?
                 }
                 Detector::RotatingUserAgent => {
-                    sb::block_rotating_ua(&db, ttl_days, &log_text, threshold, dry_run)?
+                    scanblock::block_rotating_ua(&db, ttl_days, &log_text, threshold, dry_run)?
                 }
                 Detector::LoginAttempts => {
-                    sb::block_login_attempts(&db, ttl_days, &log_text, threshold, dry_run)?
+                    scanblock::block_login_attempts(&db, ttl_days, &log_text, threshold, dry_run)?
                 }
                 Detector::RequestRate => {
-                    sb::block_request_rate(&db, ttl_days, &log_text, threshold, dry_run)?
+                    scanblock::block_request_rate(&db, ttl_days, &log_text, threshold, dry_run)?
                 }
                 Detector::RobotsViolators => {
-                    sb::block_robots_violators(&db, ttl_days, &log_text, dry_run)?
+                    scanblock::block_robots_violators(&db, ttl_days, &log_text, dry_run)?
                 }
-                _ => sb::block_refererless(&db, ttl_days, &log_text, threshold, dry_run)?,
+                Detector::RefererlessCrawl => {
+                    scanblock::block_refererless(&db, ttl_days, &log_text, threshold, dry_run)?
+                }
+                _ => unreachable!("the outer match dispatched every other detector"),
             };
             if outcome.candidates == 0 {
                 say!("{} found nothing to block.", detector.spec().label);
@@ -4011,7 +4021,7 @@ fn block_scanners(
     let db = open_db(db_path)?;
     let (threshold, ttl_days) = detector_defaults(&db, Detector::SshScanners, threshold, ttl_days)?;
 
-    let log_text = read_ssh_log(&db, ssh_log.as_deref())?;
+    let log_text = read_ssh_log(ssh_log.as_deref())?;
 
     let outcome =
         stop_bots::scanblock::block_ssh_scanners(&db, threshold, ttl_days, &log_text, dry_run)?;
@@ -4039,7 +4049,7 @@ fn block_web_scanners(
     let db = open_db(db_path)?;
     let (threshold, ttl_days) = detector_defaults(&db, Detector::WebScanners, threshold, ttl_days)?;
 
-    let log_text = read_access_log(&db, access_log.as_deref())?;
+    let log_text = read_access_log(access_log.as_deref())?;
 
     let outcome =
         stop_bots::scanblock::block_web_scanners(&db, threshold, ttl_days, &log_text, dry_run)?;
@@ -4081,7 +4091,7 @@ fn block_spoofed_crawlers(
         None => Detector::SpoofedCrawlers.ttl_days(&db)?,
     };
 
-    let log_text = read_access_log(&db, access_log.as_deref())?;
+    let log_text = read_access_log(access_log.as_deref())?;
 
     let outcome = stop_bots::scanblock::block_spoofed_crawlers(&db, ttl_days, &log_text, dry_run)?;
 
@@ -4115,7 +4125,7 @@ fn block_probe_paths(
         None => Detector::ProbePaths.ttl_days(&db)?,
     };
 
-    let log_text = read_access_log(&db, access_log.as_deref())?;
+    let log_text = read_access_log(access_log.as_deref())?;
 
     let outcome = stop_bots::scanblock::block_probe_paths(&db, ttl_days, &log_text, dry_run)?;
     if outcome.candidates == 0 {
@@ -4241,7 +4251,7 @@ fn block_honeypot(
         None => Detector::Honeypot.ttl_days(&db)?,
     };
 
-    let log_text = read_access_log(&db, access_log.as_deref())?;
+    let log_text = read_access_log(access_log.as_deref())?;
 
     let outcome = stop_bots::scanblock::block_honeypot(&db, ttl_days, &log_text, dry_run)?;
     if outcome.candidates == 0 {
@@ -4300,12 +4310,11 @@ fn detector_defaults(
 /// root, and naming both is what turns "couldn't read the log" from a dead
 /// end into something actionable. Shared so a sixth detector can't quietly
 /// ship a seventh wording of it.
-fn read_access_log(db: &Db, access_log: Option<&Path>) -> Result<String> {
+fn read_access_log(access_log: Option<&Path>) -> Result<String> {
     // Through `LogPaths`, so a CLI run reads the same file the TUI and the
     // schedule do. Before this, `set-log-paths` could be set and a
     // detector invoked by hand would still go to the default -- two answers
     // to one question, which is the shape of bug this whole type removes.
-    let _ = db;
     let host = host_settings().unwrap_or_default();
     let server = host.web_server().label();
     let paths = host.log_paths();
@@ -4339,10 +4348,9 @@ fn read_access_log(db: &Db, access_log: Option<&Path>) -> Result<String> {
 /// generic over the two `LogSource` types: they are distinct enums with
 /// distinct fallback chains, and the error text has to name the right
 /// paths and the right flag to be worth printing at all.
-fn read_ssh_log(db: &Db, ssh_log: Option<&Path>) -> Result<String> {
+fn read_ssh_log(ssh_log: Option<&Path>) -> Result<String> {
     // Through `LogPaths`, like `read_access_log`: a stored path is read
     // when no flag names one. The journal is read back a week, not whole.
-    let _ = db;
     let paths = host_settings().unwrap_or_default().log_paths();
     let named = ssh_log.or(paths.ssh.as_deref());
     match paths.ssh(ssh_log).read(sshlog::recent_since()) {
@@ -4905,11 +4913,8 @@ mod tests {
     /// path they passed.
     #[test]
     fn an_unreadable_explicit_ssh_log_names_the_path_it_was_given() {
-        let err = read_ssh_log(
-            &Db::open_in_memory().unwrap(),
-            Some(Path::new("/nonexistent/auth.log")),
-        )
-        .expect_err("a missing file should not read");
+        let err = read_ssh_log(Some(Path::new("/nonexistent/auth.log")))
+            .expect_err("a missing file should not read");
         let said = err.to_string();
 
         assert!(
@@ -4934,7 +4939,7 @@ mod tests {
         // a readable SSH log, the search succeeds and there is no message
         // to check. Asserting on the error in that case would make the test
         // fail on developer machines for a reason unrelated to the code.
-        if let Err(err) = read_ssh_log(&Db::open_in_memory().unwrap(), None) {
+        if let Err(err) = read_ssh_log(None) {
             let said = err.to_string();
             assert!(
                 said.contains("/var/log/auth.log")
@@ -4947,8 +4952,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_explicit_access_log_names_the_path_it_was_given() {
-        let db = Db::open_in_memory().unwrap();
-        let err = read_access_log(&db, Some(Path::new("/nonexistent/access.log")))
+        let err = read_access_log(Some(Path::new("/nonexistent/access.log")))
             .expect_err("a missing file should not read");
         let said = err.to_string();
 

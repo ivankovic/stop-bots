@@ -47,9 +47,19 @@ struct Group {
     rules: Vec<Rule>,
 }
 
+/// Whether a rule allows or disallows. Declared in the order the
+/// tie-break needs: the longest matching pattern decides, and `Allow`
+/// wins a tie (RFC 9309), so `Allow` sorts after `Disallow` and the
+/// derived `Ord` is that tie-break made explicit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RuleKind {
+    Disallow,
+    Allow,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Rule {
-    allow: bool,
+    kind: RuleKind,
     pattern: String,
 }
 
@@ -84,7 +94,11 @@ impl Robots {
                     };
                     if !value.is_empty() {
                         group.rules.push(Rule {
-                            allow: key == "allow",
+                            kind: if key == "allow" {
+                                RuleKind::Allow
+                            } else {
+                                RuleKind::Disallow
+                            },
                             pattern: value.to_string(),
                         });
                     }
@@ -120,8 +134,8 @@ impl Robots {
             .iter()
             .flat_map(|group| &group.rules)
             .filter(|rule| matches(&rule.pattern, path))
-            .max_by_key(|rule| (rule.pattern.len(), rule.allow))?;
-        (!decisive.allow).then_some(decisive.pattern.as_str())
+            .max_by_key(|rule| (rule.pattern.len(), rule.kind))?;
+        (decisive.kind == RuleKind::Disallow).then_some(decisive.pattern.as_str())
     }
 }
 
@@ -240,6 +254,19 @@ Disallow: /stop-bots-trap/
                 None,
                 "{text:?}"
             );
+        }
+    }
+
+    /// Equal-length patterns that both match: `Allow` wins the tie,
+    /// whichever order the rules are written in.
+    #[test]
+    fn allow_wins_a_tie_between_equal_length_patterns() {
+        for text in [
+            "User-agent: *\nDisallow: /private/\nAllow: /private/\n",
+            "User-agent: *\nAllow: /private/\nDisallow: /private/\n",
+        ] {
+            let robots = Robots::parse(text);
+            assert_eq!(robots.disallows("Firefox", "/private/x"), None, "{text:?}");
         }
     }
 

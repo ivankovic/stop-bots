@@ -39,6 +39,7 @@
 //! hands back a database hides which database the test is actually using.
 
 use crate::db::{BotStatus, Db, FirewallAction, FirewallRule, NewBot, Source};
+use crate::logtime::CivilTime;
 
 /// A `FirewallRule` blocking `address`, with every other field at the
 /// value it has in almost every test: no port, enabled, no expiry.
@@ -90,9 +91,10 @@ pub(crate) fn block_until(address: &str, expires_at: i64) -> FirewallRule {
     }
 }
 
-/// The port-scan detector's trap with the built-in ports, on a host where
-/// MySQL listens: what a typical web host renders.
-pub(crate) fn trap() -> crate::portscan::Trap {
+/// The port-scan detector's trap with the built-in ports, resolved for a
+/// typical web host: SSH, HTTP, HTTPS and MySQL listen, and sshd's port is
+/// left out. What a typical web host renders.
+pub(crate) fn web_host_trap_with_mysql() -> crate::portscan::Trap {
     crate::portscan::resolve(
         &crate::portscan::DEFAULT_TRAP_PORTS,
         &[22, 80, 443, 3306],
@@ -103,7 +105,7 @@ pub(crate) fn trap() -> crate::portscan::Trap {
 /// Outbound checks in Block mode on a typical host: two listed servers,
 /// one listed network that holds one of them, an IPv6 one, a trusted
 /// address, the DNS sinkhole, and a contained container and user.
-pub(crate) fn egress() -> crate::egress::Egress {
+pub(crate) fn block_mode_egress() -> crate::egress::Egress {
     crate::egress::Egress {
         mode: crate::egress::Mode::Block,
         destinations: [
@@ -266,10 +268,17 @@ pub(crate) fn nginx_time(at: i64) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let (y, mo, d, h, mi, s) = crate::logtime::civil(at);
+    let CivilTime {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    } = crate::logtime::civil(at);
     format!(
-        "{d:02}/{}/{y}:{h:02}:{mi:02}:{s:02} +0000",
-        MONTHS[mo as usize - 1]
+        "{day:02}/{}/{year}:{hour:02}:{minute:02}:{second:02} +0000",
+        MONTHS[month as usize - 1]
     )
 }
 
@@ -315,8 +324,15 @@ pub(crate) fn ingest_access_lines(db: &Db, lines: &[String], now: i64) {
 
 /// `at` as `journalctl -o short-iso` and a high-precision rsyslog write it.
 pub(crate) fn iso_time(at: i64) -> String {
-    let (y, mo, d, h, mi, s) = crate::logtime::civil(at);
-    format!("{y}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}+0000")
+    let CivilTime {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    } = crate::logtime::civil(at);
+    format!("{year}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}+0000")
 }
 
 /// One entry as `journalctl -o json` prints it, from sshd at `at`,

@@ -133,8 +133,11 @@ pub struct FileRead {
     /// Whether there was no cursor to resume from, so the file was read
     /// from its start.
     pub first: bool,
-    /// Whether the file had been rotated or truncated since the cursor.
-    pub rotated: bool,
+    /// Whether the log restarted rather than grew since the cursor:
+    /// rotated to a new file (the read then carries on in its copy or
+    /// the new file), truncated, or rewritten from the start under the
+    /// same inode.
+    pub restarted: bool,
     /// Bytes read, the rotated copy's remainder included.
     pub bytes: u64,
     /// Whether the read stopped at its budget rather than at the end, so
@@ -224,7 +227,7 @@ pub fn read_chunk(
     let (dev, ino, len) = (meta.dev(), meta.ino(), meta.len());
 
     let mut bytes = 0;
-    let (start, rotated) = match from {
+    let (start, restarted) = match from {
         Some(cursor) if cursor.dev == dev && cursor.ino == ino => {
             let same_head = head_digest(&mut file, cursor.head_len)? == Some(cursor.head);
             if cursor.offset <= len && same_head {
@@ -242,7 +245,7 @@ pub fn read_chunk(
                 return Ok(FileRead {
                     cursor,
                     first: false,
-                    rotated: true,
+                    restarted: true,
                     bytes: read,
                     more: true,
                 })
@@ -268,7 +271,7 @@ pub fn read_chunk(
             head_len,
         },
         first: from.is_none(),
-        rotated,
+        restarted,
         bytes,
         more,
     })
@@ -648,8 +651,15 @@ impl JournalEntry {
         let at = text(&self.realtime)
             .and_then(|micros| micros.parse::<i64>().ok())
             .map(|micros| {
-                let (y, mo, d, h, mi, s) = crate::logtime::civil(micros.div_euclid(1_000_000));
-                format!("{y}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}+0000")
+                let crate::logtime::CivilTime {
+                    year,
+                    month,
+                    day,
+                    hour,
+                    minute,
+                    second,
+                } = crate::logtime::civil(micros.div_euclid(1_000_000));
+                format!("{year}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}+0000")
             })
             .unwrap_or_default();
         let host = text(&self.hostname).unwrap_or_default();
@@ -739,7 +749,7 @@ mod tests {
         append(&log, "three\n");
         let (lines, second) = lines_of(&log, Some(first.cursor));
         assert_eq!(lines, ["three"]);
-        assert!(!second.first && !second.rotated);
+        assert!(!second.first && !second.restarted);
 
         let (lines, _) = lines_of(&log, Some(second.cursor));
         assert!(lines.is_empty(), "nothing new is nothing: {lines:?}");
@@ -830,7 +840,7 @@ mod tests {
 
         let (lines, again) = lines_of(&log, Some(read.cursor));
         assert_eq!(lines, ["new"]);
-        assert!(again.rotated);
+        assert!(again.restarted);
     }
 
     /// The default rotation: renamed to `.1`, a new file created. The lines
@@ -849,7 +859,7 @@ mod tests {
 
         let (lines, again) = lines_of(&log, Some(read.cursor));
         assert_eq!(lines, ["late", "fresh"]);
-        assert!(again.rotated);
+        assert!(again.restarted);
         assert_eq!(again.cursor.offset, 6, "the cursor is the new file's");
     }
 

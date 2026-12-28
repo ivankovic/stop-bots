@@ -81,7 +81,7 @@ pub fn program(name: &str) -> PathBuf {
 /// euid given, so the root cases can be tested by anyone.
 fn program_in(name: &str, path: Option<&OsStr>, fallbacks: &[&str], euid: u32) -> PathBuf {
     let found = find_program(name, path, fallbacks, euid);
-    if euid == 0 && !name.contains('/') && found == Path::new(name) {
+    if euid == 0 && !name.contains('/') && found.is_none() {
         // Root, and no safe directory has the program. The bare name is
         // kept only when every directory on the inherited `PATH` is one
         // root may run from: the spawn would search the same directories
@@ -99,7 +99,9 @@ fn program_in(name: &str, path: Option<&OsStr>, fallbacks: &[&str], euid: u32) -
             }
         }
     }
-    found
+    // Not found (or a name with a slash, which is a path already): the
+    // bare name, so the spawn fails with the error it always did.
+    found.unwrap_or_else(|| PathBuf::from(name))
 }
 
 /// The process's own effective uid.
@@ -117,20 +119,18 @@ pub fn is_installed(name: &str) -> bool {
 
 /// [`is_installed`], with the search path given.
 pub fn is_installed_in(name: &str, path: Option<&OsStr>, fallbacks: &[&str]) -> bool {
-    // The bare name is what comes back when nothing was found.
-    find_program(name, path, fallbacks, process_euid()) != Path::new(name)
+    find_program(name, path, fallbacks, process_euid()).is_some()
 }
 
 /// Where `name` is, on `PATH` or in [`SBIN_DIRS`], or `None` when it is
 /// not installed.
 pub fn which(name: &str) -> Option<PathBuf> {
-    let found = find_program(
+    find_program(
         name,
         std::env::var_os("PATH").as_deref(),
         &SBIN_DIRS,
         process_euid(),
-    );
-    (found != Path::new(name)).then_some(found)
+    )
 }
 
 /// `PATH` for a child that itself runs system programs by name — the
@@ -161,9 +161,20 @@ fn path_with_sbin_in(path: Option<&OsStr>, euid: u32) -> OsString {
     extend_path(kept.as_deref(), &SBIN_DIRS)
 }
 
-fn find_program(name: &str, path: Option<&OsStr>, fallbacks: &[&str], euid: u32) -> PathBuf {
+/// The first executable `name` on `path`, then in `fallbacks`: `None`
+/// when there is none. A `name` with a slash in it is a path already,
+/// not something to search for, and finds nothing here — the caller uses
+/// it as given. The not-found case is `None`, not the bare name, so a
+/// program found in a directory whose name joins to the bare name (an
+/// empty `PATH` component) is not mistaken for absent.
+fn find_program(
+    name: &str,
+    path: Option<&OsStr>,
+    fallbacks: &[&str],
+    euid: u32,
+) -> Option<PathBuf> {
     if name.contains('/') {
-        return PathBuf::from(name);
+        return None;
     }
     path.into_iter()
         .flat_map(std::env::split_paths)
@@ -174,7 +185,6 @@ fn find_program(name: &str, path: Option<&OsStr>, fallbacks: &[&str], euid: u32)
         .chain(fallbacks.iter().map(PathBuf::from))
         .map(|dir| dir.join(name))
         .find(|candidate| is_executable(candidate))
-        .unwrap_or_else(|| PathBuf::from(name))
 }
 
 /// Whether this process is root and `path`, or a directory on the way to
@@ -287,7 +297,7 @@ mod tests {
             NOT_ROOT,
         );
 
-        assert_eq!(found, nft);
+        assert_eq!(found, Some(nft));
     }
 
     /// A fake on `PATH` — what the integration tests use — still wins.
@@ -306,7 +316,7 @@ mod tests {
             NOT_ROOT,
         );
 
-        assert_eq!(found, fake);
+        assert_eq!(found, Some(fake));
     }
 
     #[test]
@@ -315,10 +325,7 @@ mod tests {
         std::fs::write(sbin.path().join("nft"), "").unwrap();
         let sbin_dir = sbin.path().to_str().unwrap();
 
-        assert_eq!(
-            find_program("nft", None, &[sbin_dir], NOT_ROOT),
-            PathBuf::from("nft")
-        );
+        assert_eq!(find_program("nft", None, &[sbin_dir], NOT_ROOT), None);
     }
 
     /// Installed means found and executable, on `PATH` or in a fallback.
@@ -337,11 +344,11 @@ mod tests {
         assert!(!is_installed_in("no-such-tool", path, &[]));
     }
 
-    /// Found nowhere: the bare name, the sentinel `is_installed` and
-    /// `which` compare against. [`program_in`] puts root's guard on top of
-    /// it.
+    /// Found nowhere: `None`. The bare name is the fallback
+    /// [`program_in`] applies at the public boundary, not a sentinel
+    /// `is_installed` and `which` compare against.
     #[test]
-    fn a_program_found_nowhere_is_left_as_its_bare_name() {
+    fn a_program_found_nowhere_is_none() {
         let empty = tempfile::tempdir().unwrap();
         let dir = empty.path().to_str().unwrap();
 
@@ -352,7 +359,7 @@ mod tests {
                 &[dir],
                 NOT_ROOT
             ),
-            PathBuf::from("no-such-tool")
+            None
         );
     }
 

@@ -264,7 +264,9 @@ pub fn in_referer(referer: &str) -> Option<&'static str> {
 /// and the protocol. Not the second whitespace-separated word — a
 /// scanner's `GET /?id=-1 UNION SELECT 1,2,3-- HTTP/1.1` is logged with
 /// its spaces, and the payload is everything after the first of them.
-fn target_of(request: &str) -> &str {
+/// Shared with `exploits::preview`, which judges the same target the way
+/// the web server's rules would.
+pub(crate) fn target_of(request: &str) -> &str {
     let rest = request.split_once(' ').map_or(request, |(_, rest)| rest);
     match rest.rsplit_once(' ') {
         Some((target, protocol)) if protocol.starts_with("HTTP/") => target,

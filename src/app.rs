@@ -58,9 +58,9 @@ pub enum Job {
     /// Reading the SSH log that Firewall's SSH panel is built
     /// from. See [`App::start_ssh_log_read`].
     ReadSshLog,
-    /// `nginx -t` followed by `systemctl reload nginx`, after Site
-    /// settings has written a config file. See [`App::start_nginx_reload`].
-    ReloadNginx,
+    /// The web server's test and reload commands, after Site settings has
+    /// written a config file. See [`App::start_web_server_reload`].
+    ReloadWebServer,
     /// Writing the firewall script and, if asked, applying it. See
     /// [`App::start_firewall_render`].
     RenderFirewall,
@@ -95,7 +95,7 @@ impl Job {
         match self {
             Job::Cron(job) => format!("{} (scheduled)", job.label()),
             Job::ReadSshLog => "reading the SSH log".to_string(),
-            Job::ReloadNginx => format!("reloading {server}"),
+            Job::ReloadWebServer => format!("reloading {server}"),
             Job::RenderFirewall => "writing the firewall script".to_string(),
             Job::ScanSites => format!("scanning the {server} config"),
             Job::ApplySites => "writing site config".to_string(),
@@ -167,10 +167,11 @@ pub struct App {
     /// the admin" and finding out afterwards.
     ssh_log_text: Option<String>,
     ssh_log_read_at: Option<std::time::Instant>,
-    /// Set when an apply asked for an NGINX reload while one was already
-    /// running, so [`App::finish_nginx_reload`] knows to start one more.
-    /// See [`App::start_nginx_reload`] for why dropping it instead is wrong.
-    reload_nginx_pending: bool,
+    /// Set when an apply asked for a web server reload while one was
+    /// already running, so [`App::finish_web_server_reload`] knows to start
+    /// one more. See [`App::start_web_server_reload`] for why dropping it
+    /// instead is wrong.
+    web_server_reload_pending: bool,
     /// Set when the site list or its settings changed while a status check
     /// was already out. Coalesced rather than dropped for the same reason
     /// a reload is: nothing else would ever catch up, so the tags would
@@ -183,14 +184,14 @@ pub struct App {
     /// in here and why one set serves both purposes. Also what every
     /// spinner on screen is drawn from.
     pub jobs_in_flight: std::collections::HashSet<Job>,
-    /// Whether `KeyOutcome::ReloadNginx` actually calls `nginx::reload()`.
-    /// Always `true` for real usage; `false` only for the end-to-end TUI
-    /// tests in `tests/tui.rs`, which drive a real NGINX "apply"
-    /// through a real spawned binary — without this, that would shell out
-    /// to the real `nginx -t`/`systemctl reload nginx` on whatever machine
-    /// runs the test suite (see `main.rs`'s `tui --no-reload` flag, the
-    /// same escape hatch `apply-blocks --no-reload` uses).
-    reload_nginx_for_real: bool,
+    /// Whether `KeyOutcome::ReloadWebServer` actually runs the web
+    /// server's test and reload commands. Always `true` for real usage;
+    /// `false` only for the end-to-end TUI tests in `tests/tui.rs`, which
+    /// drive a real apply through a real spawned binary — without this,
+    /// that would shell out to the real commands on whatever machine runs
+    /// the test suite (see `main.rs`'s `tui --no-reload` flag, the same
+    /// escape hatch `apply-blocks --no-reload` uses).
+    commands_for_real: bool,
     /// SSH log override (`tui --ssh-log`). `None` auto-detects, which can
     /// mean shelling out to `journalctl` — on some hosts more than half a
     /// second per call, and this is consulted on every refresh of the
@@ -205,7 +206,7 @@ pub struct App {
     session_client: Option<String>,
     /// Whether a render popup confirmed with "apply after writing" actually
     /// calls `firewall::apply_script()`. Same shape and same reason as
-    /// `reload_nginx_for_real`: always `true` for real usage, `false` only for tests
+    /// `commands_for_real`: always `true` for real usage, `false` only for tests
     /// — without this, a test requesting `apply: true` would shell out to
     /// the real `nft -f`/`sh` against whatever host runs the suite. Shares
     /// `main.rs`'s `--no-reload` flag rather than getting its own, since
@@ -354,15 +355,15 @@ impl App {
 
     /// Constructs a new [`App`], loading initial state from `db`. `root` is
     /// the NGINX config root NGINX scans when the user triggers a
-    /// rescan from the TUI. `reload_nginx_for_real` gates whether a successful Site
-    /// settings apply actually reloads NGINX, and whether a firewall render
-    /// popup confirmed with "apply after writing" actually applies it (see
-    /// both fields' doc comments) — one flag for both, since they exist for
-    /// the same reason.
+    /// rescan from the TUI. `for_real` gates whether a successful Site
+    /// settings apply actually reloads the web server, and whether a
+    /// firewall render popup confirmed with "apply after writing" actually
+    /// applies it (see both fields' doc comments) — one flag for both,
+    /// since they exist for the same reason.
     pub fn new(
         db: Db,
         root: std::path::PathBuf,
-        reload_nginx: bool,
+        for_real: bool,
         ssh_log: Option<std::path::PathBuf>,
     ) -> Result<Self> {
         let mut app = Self {
@@ -405,12 +406,12 @@ impl App {
                 .unwrap_or_else(std::time::Instant::now),
             ssh_log_text: None,
             ssh_log_read_at: None,
-            reload_nginx_pending: false,
+            web_server_reload_pending: false,
             site_statuses_pending: false,
             stale: std::collections::HashSet::new(),
             jobs_in_flight: std::collections::HashSet::new(),
-            reload_nginx_for_real: reload_nginx,
-            apply_firewall: reload_nginx,
+            commands_for_real: for_real,
+            apply_firewall: for_real,
             ssh_log,
             session_client: crate::sshlog::session_client(),
             firewall_out: None,
@@ -650,7 +651,9 @@ impl App {
             }
             Event::App(AppEvent::CronWorkDone { done }) => self.finish_cron_job(*done)?,
             Event::App(AppEvent::SshLogRead { text }) => self.finish_ssh_log_read(text)?,
-            Event::App(AppEvent::NginxReloaded { result }) => self.finish_nginx_reload(result),
+            Event::App(AppEvent::WebServerReloaded { result }) => {
+                self.finish_web_server_reload(result)
+            }
             Event::App(AppEvent::FirewallRendered { outcome }) => {
                 self.finish_firewall_render(*outcome)?
             }
@@ -695,12 +698,6 @@ impl App {
     // the thing, they all only start it. `start_` says "this returns
     // before the work does", which is the invariant a reader needs.
 
-    /// Starts a background fetch+parse of the bot-list source identified by
-    /// `source_id` (resolved to a `botlist::SourceKind`, which knows how to
-    /// fetch and parse its own format). Runs off the main thread because
-    /// `Db`'s connection isn't `Sync` — the spawned task only fetches and
-    /// parses; storing the result happens back on the main thread in
-    /// `finish_source_update`.
     /// Assembles the per-address detail the Firewall screen
     /// asked for, and hands it back to that screen.
     ///
@@ -723,6 +720,12 @@ impl App {
         Ok(())
     }
 
+    /// Starts a background fetch+parse of the bot-list source identified by
+    /// `source_id` (resolved to a `botlist::SourceKind`, which knows how to
+    /// fetch and parse its own format). Runs off the main thread because
+    /// `Db`'s connection isn't `Sync` — the spawned task only fetches and
+    /// parses; storing the result happens back on the main thread in
+    /// `finish_source_update`.
     fn start_source_update(&mut self, source_id: String) {
         self.message = Some(format!("Updating {}…", source_display_name(&source_id)));
         let sender = self.events.sender();
@@ -1110,7 +1113,7 @@ impl App {
     /// way every other background job here does — the `Db` reads happen on
     /// this thread and produce an `ApplyPlan`, the file writes happen on
     /// the blocking pool — and `finish_site_apply` already chains the
-    /// reload, gated by the `reload_nginx_for_real` flag. Reimplementing any of that would mean a
+    /// reload, gated by the `commands_for_real` flag. Reimplementing any of that would mean a
     /// second copy of the plan/run split.
     ///
     /// The switch itself is read in `cron::start`, before this, so a host
@@ -1217,7 +1220,7 @@ impl App {
                 // is put back before anything can reload it — resolved
                 // here, like every other `Db` read the apply needs.
                 let validate = self
-                    .reload_nginx_for_real
+                    .commands_for_real
                     .then(|| self.host().and_then(|host| host.commands()))
                     .transpose();
                 let plan = match (self.nginx.plan_apply(&self.db, action), validate) {
@@ -1264,7 +1267,7 @@ impl App {
         // were just written rather than waiting on `systemctl`.
         self.refresh()?;
         if changed_a_file {
-            self.start_nginx_reload();
+            self.start_web_server_reload();
         }
         if self.apply_everything {
             self.start_everything_firewall();
@@ -1272,8 +1275,8 @@ impl App {
         Ok(())
     }
 
-    /// Reloads NGINX in the background, after NGINX has written a
-    /// config file.
+    /// Reloads the web server in the background, after an apply has
+    /// written a config file.
     ///
     /// `nginx -t` parses every file in the install and `systemctl reload
     /// nginx` waits on the master process; together they are seconds on a
@@ -1288,12 +1291,12 @@ impl App {
     /// a second site while the first site's reload was still running and
     /// having NGINX never pick the second one up — "I applied it and
     /// nothing happened", which is worse than the pause this replaced.
-    fn start_nginx_reload(&mut self) {
-        if !self.reload_nginx_for_real {
+    fn start_web_server_reload(&mut self) {
+        if !self.commands_for_real {
             return;
         }
-        if !self.jobs_in_flight.insert(Job::ReloadNginx) {
-            self.reload_nginx_pending = true;
+        if !self.jobs_in_flight.insert(Job::ReloadWebServer) {
+            self.web_server_reload_pending = true;
             return;
         }
         // Resolved here, on the main thread, because the spawned half
@@ -1306,7 +1309,7 @@ impl App {
         let (server, commands) = match commands {
             Ok(commands) => commands,
             Err(err) => {
-                self.jobs_in_flight.remove(&Job::ReloadNginx);
+                self.jobs_in_flight.remove(&Job::ReloadWebServer);
                 self.message = Some(format!(
                     "failed to reload {}: {err}",
                     self.nginx.server().label()
@@ -1317,16 +1320,16 @@ impl App {
         let sender = self.events.sender();
         tokio::task::spawn_blocking(move || {
             let result = webserver::reload_with(server, &commands).map_err(|err| err.to_string());
-            let _ = sender.send(Event::App(AppEvent::NginxReloaded { result }));
+            let _ = sender.send(Event::App(AppEvent::WebServerReloaded { result }));
         });
     }
 
-    /// Reports how the background NGINX reload went. A failure is appended
+    /// Reports how the background web server reload went. A failure is appended
     /// to whatever the apply itself said rather than replacing it: the
     /// files really were written, and that is worth knowing alongside the
     /// news that NGINX is still serving the old ones.
-    fn finish_nginx_reload(&mut self, result: Result<(), String>) {
-        self.jobs_in_flight.remove(&Job::ReloadNginx);
+    fn finish_web_server_reload(&mut self, result: Result<(), String>) {
+        self.jobs_in_flight.remove(&Job::ReloadWebServer);
         if let Err(err) = result {
             let applied = self.message.take().unwrap_or_default();
             self.message = Some(format!(
@@ -1334,8 +1337,8 @@ impl App {
                 self.nginx.server().label()
             ));
         }
-        if std::mem::take(&mut self.reload_nginx_pending) {
-            self.start_nginx_reload();
+        if std::mem::take(&mut self.web_server_reload_pending) {
+            self.start_web_server_reload();
         }
     }
 
@@ -1775,46 +1778,16 @@ impl App {
         result
     }
 
+    /// A key press, dispatched by who owns it: the global quit, then any
+    /// open popup, then the Help screen, then the active screen, and
+    /// finally the global keybindings for what the screen ignored.
     fn handle_key_event(&mut self, key: KeyEvent) -> Result<()> {
         if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
             self.events.send(AppEvent::Quit);
             return Ok(());
         }
 
-        if self.keep_firewall.is_some() {
-            if let Some(answer) = tui::keep_firewall::KeepFirewall::answer(key) {
-                self.start_firewall_settle(answer);
-            }
-            return Ok(());
-        }
-
-        if let Some(palette) = &mut self.palette {
-            match key.code {
-                KeyCode::Esc => self.palette = None,
-                KeyCode::Enter => {
-                    let action = palette.selected_action();
-                    self.palette = None;
-                    if let Some(action) = action {
-                        self.run_command(action)?;
-                    }
-                }
-                other => {
-                    palette.handle_key(other);
-                }
-            }
-            return Ok(());
-        }
-
-        if let Some(explain) = &mut self.explain {
-            match explain.handle_key(key.code) {
-                tui::explain::ExplainKey::Stay => {}
-                tui::explain::ExplainKey::Close => self.explain = None,
-                tui::explain::ExplainKey::AllKeys => {
-                    self.explain = None;
-                    self.before_help = self.screen;
-                    self.screen = Screen::Help;
-                }
-            }
+        if self.handle_modal_key(key)? {
             return Ok(());
         }
 
@@ -1838,46 +1811,102 @@ impl App {
             Screen::Blocks => self.blocks.handle_key(key, &self.db, &mut self.message)?,
             Screen::Help => unreachable!("handled above"),
         };
+        if self.dispatch_screen_outcome(outcome)? {
+            return Ok(());
+        }
+
+        self.handle_global_key(key)
+    }
+
+    /// The popups that own every key while they are open — the
+    /// keep-firewall confirm, the command palette and the explain
+    /// overlay, in the order they layer. Returns whether one of them
+    /// consumed the key.
+    fn handle_modal_key(&mut self, key: KeyEvent) -> Result<bool> {
+        if self.keep_firewall.is_some() {
+            if let Some(answer) = tui::keep_firewall::KeepFirewall::answer(key) {
+                self.start_firewall_settle(answer);
+            }
+            return Ok(true);
+        }
+
+        if let Some(palette) = &mut self.palette {
+            match key.code {
+                KeyCode::Esc => self.palette = None,
+                KeyCode::Enter => {
+                    let action = palette.selected_action();
+                    self.palette = None;
+                    if let Some(action) = action {
+                        self.run_command(action)?;
+                    }
+                }
+                other => {
+                    palette.handle_key(other);
+                }
+            }
+            return Ok(true);
+        }
+
+        if let Some(explain) = &mut self.explain {
+            match explain.handle_key(key.code) {
+                tui::explain::ExplainKey::Stay => {}
+                tui::explain::ExplainKey::Close => self.explain = None,
+                tui::explain::ExplainKey::AllKeys => {
+                    self.explain = None;
+                    self.before_help = self.screen;
+                    self.screen = Screen::Help;
+                }
+            }
+            return Ok(true);
+        }
+
+        Ok(false)
+    }
+
+    /// Applies what the active screen's `handle_key` decided. Every
+    /// outcome but `Ignored` fully handles the key and returns `true`;
+    /// `Ignored` returns `false`, so the global keybindings get their say.
+    fn dispatch_screen_outcome(&mut self, outcome: KeyOutcome) -> Result<bool> {
         match outcome {
-            KeyOutcome::Consumed => return Ok(()),
+            KeyOutcome::Consumed => return Ok(true),
             KeyOutcome::Mutated => {
                 // A screen wrote to the database; reload every screen so
                 // none of them (e.g. the Dashboard's summary) goes stale.
                 self.refresh()?;
-                return Ok(());
+                return Ok(true);
             }
             KeyOutcome::Back => {
                 self.screen = Screen::Dashboard;
-                return Ok(());
+                return Ok(true);
             }
             KeyOutcome::InspectAddress(address) => {
                 self.inspect_address(&address)?;
-                return Ok(());
+                return Ok(true);
             }
             KeyOutcome::UpdateSource(name) => {
                 self.start_source_update(name);
-                return Ok(());
+                return Ok(true);
             }
             KeyOutcome::SelectCountry(country_code) => {
                 self.start_country_select(country_code);
-                return Ok(());
+                return Ok(true);
             }
             KeyOutcome::FetchReputationSource(source_id) => {
                 self.start_reputation_fetch(source_id);
-                return Ok(());
+                return Ok(true);
             }
             KeyOutcome::UpdateEgressFeeds => {
                 self.refresh()?;
                 self.start_cron_job(crate::cron::Task::Job(
                     crate::cron::CronJob::UpdateEgressFeeds,
                 ))?;
-                return Ok(());
+                return Ok(true);
             }
             KeyOutcome::FetchHostingAsns(asns) => {
                 // The selection itself changed before the download.
                 self.refresh()?;
                 self.start_hosting_asn_fetch(asns);
-                return Ok(());
+                return Ok(true);
             }
             KeyOutcome::RenderFirewall {
                 backend,
@@ -1893,31 +1922,32 @@ impl App {
                 // in `finish_firewall_render`, once the signature the
                 // Dashboard compares against has actually been written.
                 self.start_firewall_render(backend, out_path, force, apply);
-                return Ok(());
+                return Ok(true);
             }
-            KeyOutcome::ReloadNginx => {
+            KeyOutcome::ReloadWebServer => {
                 self.refresh()?;
-                self.start_nginx_reload();
-                return Ok(());
+                self.start_web_server_reload();
+                return Ok(true);
             }
             KeyOutcome::SiteAction(action) => {
                 self.start_site_action(action)?;
-                return Ok(());
+                return Ok(true);
             }
             KeyOutcome::UpdateEverything => {
-                return self.start_update_everything();
+                self.start_update_everything()?;
+                return Ok(true);
             }
             KeyOutcome::RefreshCrawlerRanges(kind) => {
                 self.start_crawler_ranges_refresh(kind);
-                return Ok(());
+                return Ok(true);
             }
             KeyOutcome::PreviewApplyEverything => {
                 self.start_apply_preview();
-                return Ok(());
+                return Ok(true);
             }
             KeyOutcome::ApplyEverything => {
                 self.start_apply_everything()?;
-                return Ok(());
+                return Ok(true);
             }
             KeyOutcome::ShowDetectors => {
                 self.set_ui_mode(crate::db::UiMode::Advanced)?;
@@ -1926,21 +1956,27 @@ impl App {
                     "Every check, each with its own switch. v goes back to the simple screen."
                         .to_string(),
                 );
-                return Ok(());
+                return Ok(true);
             }
             KeyOutcome::KeepRunning(on) => {
                 self.set_keep_running(on)?;
-                return Ok(());
+                return Ok(true);
             }
             KeyOutcome::RereadLogs => {
                 self.ssh_log_read_at = None;
                 self.start_ssh_log_read();
                 self.message = Some("Re-reading the SSH log\u{2026}".to_string());
-                return Ok(());
+                return Ok(true);
             }
             KeyOutcome::Ignored => {}
         }
+        Ok(false)
+    }
 
+    /// The keybindings that work on every screen, reached only for a key
+    /// the active screen ignored: quitting, switching screens, the theme,
+    /// `?`, the command palette and the simple/advanced toggle.
+    fn handle_global_key(&mut self, key: KeyEvent) -> Result<()> {
         match key.code {
             KeyCode::Char('q') if self.screen == Screen::Dashboard => {
                 self.events.send(AppEvent::Quit);
@@ -2160,7 +2196,7 @@ mod tests {
     }
 
     fn test_app() -> App {
-        // `reload_nginx: false` — no test here drives a NGINX apply
+        // `for_real: false` — no test here drives a NGINX apply
         // through `handle_key_event`, but this keeps it that way even if
         // one is added later, rather than relying on that staying true.
         let app = App::new(
@@ -3121,7 +3157,7 @@ mod tests {
     /// `apply: true` requests the render popup's "apply after writing"
     /// shortcut, but only real usage should ever actually shell out to
     /// `nft`/`sh` — `test_app()` sets `apply_firewall: false` for exactly
-    /// the same reason `reload_nginx: false` exists (see that field's doc
+    /// the same reason `for_real: false` exists (see that field's doc
     /// comment): a test that really invoked `nft -f`/`sh` against a
     /// generated script would mutate whatever host runs the suite. This
     /// asserts the guard is honored: the script is still written, but the

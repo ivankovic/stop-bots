@@ -63,7 +63,9 @@ enum PopupTarget {
     /// `"well-known-bots"` — not its display name, since this is what
     /// `KeyOutcome::UpdateSource` carries on to `App`, which needs the
     /// stable id to resolve a `botlist::SourceKind`).
-    Source(String),
+    Source {
+        source_id: String,
+    },
     Bot(String),
 }
 
@@ -262,12 +264,12 @@ impl BotSettings {
 
     fn render_popup(&self, frame: &mut Frame, area: Rect, popup: &Popup, theme: Theme) {
         let title = match &popup.target {
-            PopupTarget::Source(id) => {
+            PopupTarget::Source { source_id } => {
                 let name = self
                     .sources
                     .iter()
-                    .find(|s| &s.id == id)
-                    .map_or(id.as_str(), |s| s.name.as_str());
+                    .find(|s| &s.id == source_id)
+                    .map_or(source_id.as_str(), |s| s.name.as_str());
                 format!("Update {name}?")
             }
             PopupTarget::Bot(slug) => format!("Override: {slug}"),
@@ -333,13 +335,13 @@ impl BotSettings {
                 }
                 KeyCode::Enter | KeyCode::Char(' ') => {
                     let popup = self.popup.take().expect("checked above");
-                    if matches!(popup.target, PopupTarget::Source(_)) {
+                    if matches!(popup.target, PopupTarget::Source { .. }) {
                         let confirmed = popup.selected == 1;
-                        let PopupTarget::Source(name) = popup.target else {
+                        let PopupTarget::Source { source_id } = popup.target else {
                             unreachable!("checked above")
                         };
                         return Ok(if confirmed {
-                            KeyOutcome::UpdateSource(name)
+                            KeyOutcome::UpdateSource(source_id)
                         } else {
                             KeyOutcome::Consumed
                         });
@@ -415,7 +417,9 @@ impl BotSettings {
             return;
         };
         self.popup = Some(Popup {
-            target: PopupTarget::Source(source.id.clone()),
+            target: PopupTarget::Source {
+                source_id: source.id.clone(),
+            },
             options: vec!["Cancel", "Update now"],
             selected: 0,
         });
@@ -804,7 +808,7 @@ mod tests {
             .unwrap();
 
         let popup = screen.popup.as_ref().unwrap();
-        assert!(matches!(popup.target, PopupTarget::Source(_)));
+        assert!(matches!(popup.target, PopupTarget::Source { .. }));
         assert_eq!(popup.selected, 0); // Cancel
     }
 

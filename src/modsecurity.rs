@@ -485,9 +485,20 @@ pub fn loader_body() -> String {
     out
 }
 
-/// The first rule id this writes. CRS keeps 900,000 to 999,999 for itself;
-/// below 100,000 is for local rules.
-const FIRST_RULE_ID: u32 = 10_000;
+/// The base the rule id allocator increments from; the first id emitted is
+/// one above this. CRS keeps 900,000 to 999,999 for itself; below 100,000
+/// is for local rules.
+const RULE_ID_BASE: u32 = 10_000;
+
+/// `SecRequestBodyLimit`: the request body size ModSecurity inspects, in
+/// bytes (12.5 MiB).
+const REQUEST_BODY_LIMIT: u32 = 13_107_200;
+/// `SecRequestBodyNoFilesLimit`: the request body size inspected when the
+/// request carries no files, in bytes (128 KiB).
+const REQUEST_BODY_NO_FILES_LIMIT: u32 = 131_072;
+/// `SecPcreMatchLimit` and `SecPcreMatchLimitRecursion`: the PCRE match
+/// and recursion caps.
+const PCRE_MATCH_LIMIT: u32 = 100_000;
 
 /// The rules file's body: see "One rules file" in the module docs.
 pub fn rules_body(installation: &Installation, plans: &[SitePlan]) -> String {
@@ -504,12 +515,12 @@ pub fn rules_body(installation: &Installation, plans: &[SitePlan]) -> String {
          # rules, then the OWASP Core Rule Set. See `stop-bots set-modsecurity`.\n\n\
          SecRuleEngine DetectionOnly\n\
          SecRequestBodyAccess On\n\
-         SecRequestBodyLimit 13107200\n\
-         SecRequestBodyNoFilesLimit 131072\n\
+         SecRequestBodyLimit {REQUEST_BODY_LIMIT}\n\
+         SecRequestBodyNoFilesLimit {REQUEST_BODY_NO_FILES_LIMIT}\n\
          SecRequestBodyLimitAction ProcessPartial\n\
          SecResponseBodyAccess Off\n\
-         SecPcreMatchLimit 100000\n\
-         SecPcreMatchLimitRecursion 100000\n\
+         SecPcreMatchLimit {PCRE_MATCH_LIMIT}\n\
+         SecPcreMatchLimitRecursion {PCRE_MATCH_LIMIT}\n\
          SecTmpDir /tmp/\n\
          SecDataDir /tmp/\n\
          SecArgumentSeparator &\n\
@@ -522,7 +533,7 @@ pub fn rules_body(installation: &Installation, plans: &[SitePlan]) -> String {
          SecAuditLogFormat JSON\n\
          SecAuditLog {AUDIT_LOG}\n\n"
     ));
-    let mut id = FIRST_RULE_ID;
+    let mut id = RULE_ID_BASE;
     let mut next = || {
         id += 1;
         id

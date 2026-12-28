@@ -224,13 +224,23 @@ pub fn syslog(text: &str, now: i64, offset: &dyn Fn(i64) -> i64) -> Option<i64> 
 
 /// The UTC calendar year `unix` falls in.
 fn year_of(unix: i64) -> i64 {
-    civil(unix).0
+    civil(unix).year
 }
 
-/// The UTC date and time of `unix`: `(year, month, day, hour, minute,
-/// second)`. Hinnant's `civil_from_days`, the inverse of
-/// [`days_from_civil`].
-pub fn civil(unix: i64) -> (i64, u32, u32, u32, u32, u32) {
+/// The UTC date and time of an instant, as [`civil`] returns it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CivilTime {
+    pub year: i64,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+}
+
+/// The UTC date and time of `unix`. Hinnant's `civil_from_days`, the
+/// inverse of [`days_from_civil`].
+pub fn civil(unix: i64) -> CivilTime {
     let secs = unix.rem_euclid(86_400);
     let z = unix.div_euclid(86_400) + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -240,14 +250,14 @@ pub fn civil(unix: i64) -> (i64, u32, u32, u32, u32, u32) {
     let mp = (5 * doy + 2) / 153;
     let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (
-        yoe + era * 400 + i64::from(month <= 2),
+    CivilTime {
+        year: yoe + era * 400 + i64::from(month <= 2),
         month,
         day,
-        (secs / 3600) as u32,
-        (secs / 60 % 60) as u32,
-        (secs % 60) as u32,
-    )
+        hour: (secs / 3600) as u32,
+        minute: (secs / 60 % 60) as u32,
+        second: (secs % 60) as u32,
+    }
 }
 
 /// When a syslog-style line (an `auth.log`, `secure`, or `journalctl -o
@@ -410,9 +420,39 @@ mod tests {
 
     #[test]
     fn civil_is_the_inverse_of_the_epoch_arithmetic() {
-        assert_eq!(civil(SEP_28), (2026, 9, 28, 6, 33, 1));
-        assert_eq!(civil(0), (1970, 1, 1, 0, 0, 0));
-        assert_eq!(civil(-1), (1969, 12, 31, 23, 59, 59));
+        assert_eq!(
+            civil(SEP_28),
+            CivilTime {
+                year: 2026,
+                month: 9,
+                day: 28,
+                hour: 6,
+                minute: 33,
+                second: 1,
+            }
+        );
+        assert_eq!(
+            civil(0),
+            CivilTime {
+                year: 1970,
+                month: 1,
+                day: 1,
+                hour: 0,
+                minute: 0,
+                second: 0,
+            }
+        );
+        assert_eq!(
+            civil(-1),
+            CivilTime {
+                year: 1969,
+                month: 12,
+                day: 31,
+                hour: 23,
+                minute: 59,
+                second: 59,
+            }
+        );
     }
 
     #[test]

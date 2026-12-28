@@ -307,19 +307,32 @@ pub(crate) fn clear_hits(db_path: Option<PathBuf>, older_than_days: Option<u32>)
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn set_containment(
-    db_path: Option<PathBuf>,
-    auto: Option<bool>,
-    containers: Option<bool>,
-    users: Option<bool>,
-    container_action: Option<ContainerActionArg>,
-    user_action: Option<UserActionArg>,
-    never_contain: Vec<String>,
-    may_contain: Vec<String>,
-    breaker_max: Option<u32>,
-    reset_breaker: bool,
-) -> Result<()> {
+/// What `set-containment` changes: each toggle and action left alone
+/// when `None`, each list when empty, the breaker reset when false.
+pub(crate) struct ContainmentChanges {
+    pub auto: Option<bool>,
+    pub containers: Option<bool>,
+    pub users: Option<bool>,
+    pub container_action: Option<ContainerActionArg>,
+    pub user_action: Option<UserActionArg>,
+    pub never_contain: Vec<String>,
+    pub may_contain: Vec<String>,
+    pub breaker_max: Option<u32>,
+    pub reset_breaker: bool,
+}
+
+pub(crate) fn set_containment(db_path: Option<PathBuf>, changes: ContainmentChanges) -> Result<()> {
+    let ContainmentChanges {
+        auto,
+        containers,
+        users,
+        container_action,
+        user_action,
+        never_contain,
+        may_contain,
+        breaker_max,
+        reset_breaker,
+    } = changes;
     let db = open(db_path)?;
     if let Some(auto) = auto {
         db.set_bool_setting(keys::EGRESS_AUTO_CONTAIN, auto)?;

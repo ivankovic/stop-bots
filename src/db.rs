@@ -438,6 +438,18 @@ pub struct NewBot {
     pub source_id: String,
 }
 
+/// One `bot_source_entries` row as [`Db::recompute_merged_bot`] reads it
+/// back: a single source's contribution to a bot, before the merge. The
+/// `slug` is the query's parameter, not a column, so it is not carried.
+struct BotSourceEntry {
+    source_id: String,
+    name: String,
+    is_ai: bool,
+    is_search_engine: bool,
+    is_scanner: bool,
+    user_agent_pattern: String,
+}
+
 /// An NGINX site (server block) discovered on disk.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Site {
@@ -1662,16 +1674,16 @@ impl Db {
             "SELECT source_id, name, is_ai, is_search_engine, is_scanner, user_agent_pattern
              FROM bot_source_entries WHERE slug = ?1 ORDER BY source_id",
         )?;
-        let entries: Vec<(String, String, bool, bool, bool, String)> = stmt
+        let entries: Vec<BotSourceEntry> = stmt
             .query_map(params![slug], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                ))
+                Ok(BotSourceEntry {
+                    source_id: row.get(0)?,
+                    name: row.get(1)?,
+                    is_ai: row.get(2)?,
+                    is_search_engine: row.get(3)?,
+                    is_scanner: row.get(4)?,
+                    user_agent_pattern: row.get(5)?,
+                })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()
             .context("failed to load a bot's source entries")?;
@@ -1680,29 +1692,31 @@ impl Db {
             return Ok(());
         };
 
-        let is_ai = entries.iter().any(|e| e.2);
-        let is_search_engine = entries.iter().any(|e| e.3);
-        let is_scanner = entries.iter().any(|e| e.4);
+        let is_ai = entries.iter().any(|e| e.is_ai);
+        let is_search_engine = entries.iter().any(|e| e.is_search_engine);
+        let is_scanner = entries.iter().any(|e| e.is_scanner);
 
         let mut patterns: Vec<&str> = Vec::new();
         for entry in &entries {
-            if !patterns.contains(&entry.5.as_str()) {
-                patterns.push(&entry.5);
+            if !patterns.contains(&entry.user_agent_pattern.as_str()) {
+                patterns.push(&entry.user_agent_pattern);
             }
         }
         let user_agent_pattern = patterns.join("|");
 
-        let mut name = first.1.clone();
+        let mut name = first.name.clone();
         for entry in &entries[1..] {
-            if entry.1.len() > name.len() || (entry.1.len() == name.len() && entry.1 > name) {
-                name = entry.1.clone();
+            if entry.name.len() > name.len()
+                || (entry.name.len() == name.len() && entry.name > name)
+            {
+                name = entry.name.clone();
             }
         }
 
         // Purely informational (see `Bot`'s doc comment) — the
         // alphabetically last contributing source id, an arbitrary but
         // deterministic pick.
-        let source_id = &entries.last().expect("checked non-empty above").0;
+        let source_id = &entries.last().expect("checked non-empty above").source_id;
 
         self.conn.execute(
             "INSERT INTO bots (slug, name, is_ai, is_search_engine, is_scanner, user_agent_pattern, status, source_id, updated_at)
@@ -2139,13 +2153,13 @@ impl Db {
     /// moment it upgraded, which is not a decision an upgrade gets to
     /// make on an admin's behalf.
     ///
-    /// Only the NGINX half. The firewall script is rendered on a schedule
-    /// but never applied on one, and this switch does not change that:
-    /// its anti-lockout guard passes when it *cannot read the SSH log*
-    /// (`LockoutStatus::LogUnavailable`), which is survivable when a human
-    /// is looking at the result and is how you lose a server at 3am when
-    /// nobody is. NGINX has a real pre-check in `nginx -t` and a bounded
-    /// failure mode; the firewall has neither, unattended.
+    /// Only the NGINX half: the firewall's scheduled apply is its own
+    /// switch, [`Self::get_auto_apply_firewall`]. The cron renders the
+    /// firewall script on a schedule either way and applies it only when
+    /// that switch is on, and then only when the anti-lockout guard
+    /// passes — an SSH log that cannot be read refuses the apply rather
+    /// than waving it through. NGINX has a real pre-check in `nginx -t`
+    /// and a bounded failure mode; the firewall has neither, unattended.
     pub fn get_auto_apply(&self) -> Result<bool> {
         self.get_bool_setting(keys::AUTO_APPLY, false)
     }
@@ -2164,13 +2178,14 @@ impl Db {
     /// host, and no amount of care here can undo that remotely.
     ///
     /// **Unattended, the anti-lockout guard refuses when it cannot run.**
-    /// The interactive paths treat `LockoutStatus::LogUnavailable` as a
-    /// pass — reasonable when a person is reading the result and can get
-    /// back in. The cron reads the SSH log through `logscan`, which
-    /// falls back to `journalctl` and can legitimately come back with
-    /// nothing, and "the check could not run" is not "the check passed"
-    /// when nobody is watching. So this path applies only when the guard
-    /// actually ran and found nothing, which is stricter than the button.
+    /// An SSH log that cannot be read (`Guard::LogUnreadable`) still lets
+    /// the script be *written* — inert until someone runs it — but refuses
+    /// the *apply* on every path, the TUI's button included; only an
+    /// explicit `--force` gets past. The cron reads the SSH log through
+    /// `logscan`, which falls back to `journalctl` and can legitimately
+    /// come back with nothing, and "the check could not run" is not "the
+    /// check passed" when nobody is watching. So this path applies only
+    /// when the guard actually ran and found nothing.
     pub fn get_auto_apply_firewall(&self) -> Result<bool> {
         self.get_bool_setting(keys::AUTO_APPLY_FIREWALL, false)
     }
@@ -2264,10 +2279,8 @@ impl Db {
     // ---- internal cron (`crate::cron`) ----
     //
     // Reuses the existing `settings` key/value table rather than a new one:
-    // this project's first (and, so far, only) schema migration was adding
-    // `firewall_rules.expires_at` for scanner-detection TTLs — a second
-    // migration isn't worth it just to persist "when did each background
-    // job last run". Two keys per job, `cron_last_run:{id}` (a Unix
+    // a schema migration isn't worth it just to persist "when did each
+    // background job last run". Two keys per job, `cron_last_run:{id}` (a Unix
     // timestamp, as text) and `cron_last_summary:{id}` (a short
     // human-readable outcome), so both the Dashboard's "Scheduled tasks"
     // panel and `crate::cron::due_jobs` can read a job's state without

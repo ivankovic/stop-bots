@@ -382,18 +382,18 @@ pub enum KeyOutcome {
         force: bool,
         apply: bool,
     },
-    /// NGINX wrote at least one changed NGINX config file on disk
+    /// The web server wrote at least one changed config file on disk
     /// (`apply now` / `apply all`). Reloading is a real side effect (shells
-    /// out to `nginx -t` and `systemctl reload nginx`), so — same reasoning
+    /// out to the server's test and reload commands), so — same reasoning
     /// as `RenderFirewall`/`UpdateSource` — it stays with `App` rather than
     /// running inline in the screen's own `handle_key`, keeping that code
     /// free of real process execution so its tests stay fast and
-    /// deterministic (see `crate::nginx::reload`).
-    ReloadNginx,
+    /// deterministic (see `crate::webserver::reload_with`).
+    ReloadWebServer,
     /// NGINX confirmed one of its filesystem actions: a scan of
     /// the NGINX config root, or an apply to one site or to all of them.
     /// All three walk or rewrite files under `/etc/nginx`, so — same
-    /// reasoning as [`Self::ReloadNginx`] and [`Self::RenderFirewall`] —
+    /// reasoning as [`Self::ReloadWebServer`] and [`Self::RenderFirewall`] —
     /// `App` performs them, off the event loop, rather than the screen's
     /// key handler doing it inline.
     SiteAction(crate::tui::nginx::SiteAction),
@@ -413,13 +413,13 @@ pub enum KeyOutcome {
     PreviewApplyEverything,
     /// That popup, confirmed: write and reload the NGINX config, then write
     /// and run the firewall script. Both halves shell out, so — same
-    /// reasoning as [`Self::ReloadNginx`] and [`Self::RenderFirewall`] —
+    /// reasoning as [`Self::ReloadWebServer`] and [`Self::RenderFirewall`] —
     /// `App` performs them.
     ApplyEverything,
     /// The simple screen's "Keep running by itself": on writes the cron
     /// file and switches both auto-applies on, off switches them off (see
     /// `install::keep_running`). On writes to `/etc` as root, so `App` does
-    /// it, for the reason [`Self::ReloadNginx`] gives.
+    /// it, for the reason [`Self::ReloadWebServer`] gives.
     KeepRunning(bool),
     /// The simple screen's "Block attackers in logs" row was opened: show
     /// the checks themselves, which are the advanced Dashboard's
@@ -945,11 +945,11 @@ mod tests {
 
         assert_eq!(busy_label(&std::collections::HashSet::new(), Nginx), None);
 
-        let one = std::collections::HashSet::from([Job::ReloadNginx]);
+        let one = std::collections::HashSet::from([Job::ReloadWebServer]);
         assert_eq!(busy_label(&one, Nginx).as_deref(), Some("reloading NGINX"));
 
         let several = std::collections::HashSet::from([
-            Job::ReloadNginx,
+            Job::ReloadWebServer,
             Job::ReadSshLog,
             Job::Cron(CronJob::UpdateIpRanges),
         ]);
@@ -967,7 +967,7 @@ mod tests {
         use crate::app::Job;
         use crate::webserver::WebServer::Apache;
         for (job, expected) in [
-            (Job::ReloadNginx, "reloading Apache"),
+            (Job::ReloadWebServer, "reloading Apache"),
             (Job::ScanSites, "scanning the Apache config"),
         ] {
             let jobs = std::collections::HashSet::from([job]);

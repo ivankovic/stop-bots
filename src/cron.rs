@@ -664,7 +664,7 @@ pub fn maintenance(db: &Db) -> String {
 /// see `protection`'s module docs.
 ///
 /// `reload` is the front-end's "do things for real" flag (the TUI's
-/// `reload_nginx`; `tick` always passes `true`). False still writes the config,
+/// `for_real`; `tick` always passes `true`). False still writes the config,
 /// because a written config is inert until something reloads it — the
 /// same split every other apply path here makes.
 ///
@@ -938,9 +938,18 @@ fn render_firewall(
         // `{err:#}` rather than `{err}`: the whole chain, since the
         // outermost message is the context and the cause is what says
         // what actually went wrong.
-        Err(err) => format!("error: {err:#}"),
+        Err(err) => format!("{SUMMARY_ERROR_PREFIX} {err:#}"),
     }
 }
+
+/// How a stored `RenderFirewall` summary opens when the run errored or
+/// was refused before writing. [`render_failed`] matches these back off
+/// the stored string to drive the retry backoff, so they are part of the
+/// stored format, not presentation: a database written by an older
+/// release already carries them, and what is matched must not drift from
+/// what is written.
+const SUMMARY_ERROR_PREFIX: &str = "error:";
+const SUMMARY_SKIPPED_PREFIX: &str = "skipped:";
 
 /// The `RenderFirewall` job's summary of a run that wrote (or did not
 /// write) `summary`.
@@ -950,8 +959,8 @@ fn render_firewall(
 pub fn render_summary(write: &crate::firewall::WriteStep, summary: &str) -> String {
     match write {
         crate::firewall::WriteStep::Written => summary.to_string(),
-        crate::firewall::WriteStep::Refused => format!("skipped: {summary}"),
-        crate::firewall::WriteStep::Failed(_) => format!("error: {summary}"),
+        crate::firewall::WriteStep::Refused => format!("{SUMMARY_SKIPPED_PREFIX} {summary}"),
+        crate::firewall::WriteStep::Failed(_) => format!("{SUMMARY_ERROR_PREFIX} {summary}"),
     }
 }
 
@@ -959,7 +968,7 @@ pub fn render_summary(write: &crate::firewall::WriteStep, summary: &str) -> Stri
 /// that failed or was refused ([`render_summary`]), or an error before it
 /// ([`render_firewall`]). What [`RENDER_MIN_INTERVAL`] backs off after.
 fn render_failed(summary: &str) -> bool {
-    summary.starts_with("error:") || summary.starts_with("skipped:")
+    summary.starts_with(SUMMARY_ERROR_PREFIX) || summary.starts_with(SUMMARY_SKIPPED_PREFIX)
 }
 
 /// The network half of `UpdateIpRanges`: fetches and parses all three
@@ -1487,7 +1496,7 @@ pub fn finish(db: &Db, done: Done) -> Result<Next> {
             source,
             fetched,
         } => {
-            run.stored(db, source, fetched, now())?;
+            run.store_fetched(db, source, fetched, now())?;
             download(db, run)
         }
         Finished::Probe(probe) => {

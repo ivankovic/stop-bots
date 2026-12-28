@@ -197,12 +197,21 @@ impl DirFile {
     }
 
     /// The regular file's contents as text, if there is one and it is.
+    ///
+    /// Fail-closed: `None` collapses every way the read can not happen —
+    /// nothing there, a link or a non-regular file, any I/O error
+    /// (permission denied included), and contents that are not valid
+    /// UTF-8. A caller reads `None` as "not readable", never as "empty".
     pub fn read_to_string(&self) -> Option<String> {
         let (bytes, _) = self.read().ok()??;
         String::from_utf8(bytes).ok()
     }
 
     /// The regular file's first line, read no further than 4 KiB.
+    ///
+    /// Fail-closed, as [`Self::read_to_string`]: `None` for nothing
+    /// there, a link or a non-regular file, any I/O error, or a line
+    /// that is not valid UTF-8.
     pub fn first_line(&self) -> Option<String> {
         use std::io::BufRead;
         let file = self.open_regular().ok()??;

@@ -130,8 +130,8 @@ pub struct Plan {
     pub managed_dir: PathBuf,
     /// The web server the site files are for.
     pub server: crate::webserver::WebServer,
-    /// The NGINX config root whose site files carry the blocks.
-    pub nginx_root: PathBuf,
+    /// The web server's config root whose site files carry the blocks.
+    pub server_root: PathBuf,
     /// Every `conf.d` a generated file may be in: this root's, and the
     /// stock one, which 0.0.8 and earlier always wrote to.
     pub conf_d_dirs: Vec<PathBuf>,
@@ -181,7 +181,7 @@ impl Plan {
             webserver::WebServer::Traefik => &host.traefik_root,
             webserver::WebServer::Npmplus => &host.npmplus_root,
         };
-        let nginx_root = match (root_flag, stored_root) {
+        let server_root = match (root_flag, stored_root) {
             (Some(flag), _) => flag.to_path_buf(),
             // A stored root names the host's own path; under a prefix it
             // is taken to mean the same path inside the tree.
@@ -200,26 +200,28 @@ impl Plan {
             Some(dir) => PathBuf::from(dir),
             // NPMplus's are in its data directory, where its container
             // reads them.
-            None if server == webserver::WebServer::Npmplus => crate::npmplus::own_dir(&nginx_root),
+            None if server == webserver::WebServer::Npmplus => {
+                crate::npmplus::own_dir(&server_root)
+            }
             None => output_dir.join(managed_name),
         };
         let mut conf_d_dirs = match server {
             webserver::WebServer::Nginx => vec![
-                nginx::conf_d_dir(&nginx_root),
-                nginx_root.join("conf.d"),
+                nginx::conf_d_dir(&server_root),
+                server_root.join("conf.d"),
                 base.join(nginx::CONF_D_DIR.trim_start_matches('/')),
             ],
             webserver::WebServer::Apache => vec![
-                crate::apache::conf_enabled_dir(&nginx_root),
-                nginx_root.join("conf-enabled"),
+                crate::apache::conf_enabled_dir(&server_root),
+                server_root.join("conf-enabled"),
                 // RHEL's, which `conf_enabled_dir` picks only while there
                 // is no `conf-enabled` beside it.
-                nginx_root.join("conf.d"),
+                server_root.join("conf.d"),
                 base.join(crate::apache::CONF_ENABLED_DIR.trim_start_matches('/')),
             ],
             // The routers file is in the root itself.
-            webserver::WebServer::Traefik => vec![nginx_root.clone()],
-            webserver::WebServer::Npmplus => vec![crate::npmplus::own_dir(&nginx_root)],
+            webserver::WebServer::Traefik => vec![server_root.clone()],
+            webserver::WebServer::Npmplus => vec![crate::npmplus::own_dir(&server_root)],
         };
         conf_d_dirs.dedup();
 
@@ -231,7 +233,7 @@ impl Plan {
             output_dir,
             managed_dir,
             server,
-            nginx_root,
+            server_root,
             conf_d_dirs,
             recorded: stored.recorded,
             nginx: host.commands()?,
@@ -463,9 +465,9 @@ pub fn run(plan: &Plan, target: Target, options: &Options) -> Report {
         }
     }
 
-    // 3. NGINX, as one tested change.
+    // 3. The web server, as one tested change.
     if target.nginx() {
-        remove_nginx(plan, options, &mut report);
+        remove_web_server(plan, options, &mut report);
     }
 
     // 4. Files nothing refers to any more.
@@ -649,17 +651,17 @@ fn jumps_into(listing: &str, chain: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// The generated files NGINX may read, wherever they may be: the
+/// The generated files the web server may read, wherever they may be: the
 /// record's, and each known name in each `conf.d` it may have gone to.
 ///
 /// Each is held through its directory ([`webserver::DirFile`]), so that what
-/// is removed — and put back, if NGINX refuses the result — is in the
+/// is removed — and put back, if the server refuses the result — is in the
 /// directory that was checked.
-fn generated_nginx_files(plan: &Plan) -> Vec<webserver::DirFile> {
+fn generated_server_files(plan: &Plan) -> Vec<webserver::DirFile> {
     if plan.server.root_is_hostile() {
         return generated_files_under_hostile_root(plan);
     }
-    let console = plan.server.console_site_path(&plan.nginx_root);
+    let console = plan.server.console_site_path(&plan.server_root);
     let mut files: Vec<webserver::DirFile> = plan
         .recorded
         .iter()
@@ -673,7 +675,7 @@ fn generated_nginx_files(plan: &Plan) -> Vec<webserver::DirFile> {
     }
     known.push(plan.managed_dir.join("robots.txt"));
     if plan.server == webserver::WebServer::Traefik {
-        known.push(crate::traefik::routers_path(&plan.nginx_root));
+        known.push(crate::traefik::routers_path(&plan.server_root));
     }
     if webserver::is_console_site_file(&console) {
         known.push(console);
@@ -691,7 +693,7 @@ fn generated_nginx_files(plan: &Plan) -> Vec<webserver::DirFile> {
     files
 }
 
-/// [`generated_nginx_files`] on a root someone else can write (NPMplus's
+/// [`generated_server_files`] on a root someone else can write (NPMplus's
 /// data directory): each file the backend may have generated, in its own
 /// directory under the root, reached without following a link
 /// ([`webserver::under_hostile_root`]) and taken only if it is a regular
@@ -699,7 +701,7 @@ fn generated_nginx_files(plan: &Plan) -> Vec<webserver::DirFile> {
 /// the same way: a path in it that is not under the root, or that a link
 /// is on the way to, is left alone.
 fn generated_files_under_hostile_root(plan: &Plan) -> Vec<webserver::DirFile> {
-    let root = &plan.nginx_root;
+    let root = &plan.server_root;
     let own = &plan.managed_dir;
     let known = [
         nginx::untrusted_rate_limit_conf_path(own),
@@ -754,27 +756,27 @@ fn recorded_file_ours(path: &Path, managed_dir: &Path) -> Option<webserver::DirF
     (placed && file.is_regular() && headed()).then_some(file)
 }
 
-fn remove_nginx(plan: &Plan, options: &Options, report: &mut Report) {
+fn remove_web_server(plan: &Plan, options: &Options, report: &mut Report) {
     let what = format!(
         "take stop-bots out of every site under {}, and its generated files",
-        plan.nginx_root.display()
+        plan.server_root.display()
     );
-    if !plan.nginx_root.is_dir() {
+    if !plan.server_root.is_dir() {
         report.skip(
             what,
-            format!("{} does not exist", plan.nginx_root.display()),
+            format!("{} does not exist", plan.server_root.display()),
         );
-    } else if !plan.allows(&plan.nginx_root) {
+    } else if !plan.allows(&plan.server_root) {
         report.skip(
             what,
             format!("the {} root is outside --prefix", plan.server.label()),
         );
     } else {
-        let generated = generated_nginx_files(plan);
+        let generated = generated_server_files(plan);
         let commands = plan.host.then_some(&plan.nginx);
         match webserver::remove_everything(
             plan.server,
-            &plan.nginx_root,
+            &plan.server_root,
             &generated,
             commands,
             options.dry_run,
@@ -834,7 +836,7 @@ fn remove_nginx(plan: &Plan, options: &Options, report: &mut Report) {
     // through its parent, following no link.
     if plan.server.root_is_hostile() {
         let dir = plan.managed_dir.clone();
-        let held = webserver::under_hostile_root(&plan.nginx_root, &dir);
+        let held = webserver::under_hostile_root(&plan.server_root, &dir);
         if plan.allows(&dir) && !matches!(held, Ok(None)) {
             report.step(
                 options,
@@ -1228,7 +1230,7 @@ mod tests {
         let victim = staged.path("etc/fonts/conf.d");
         std::fs::create_dir_all(&victim).unwrap();
 
-        let generated = generated_nginx_files(&plan);
+        let generated = generated_server_files(&plan);
         let checked = staged.path("var/lib/stop-bots/checked");
         std::fs::rename(recorded.parent().unwrap(), &checked).unwrap();
         std::os::unix::fs::symlink(&victim, recorded.parent().unwrap()).unwrap();
@@ -1238,7 +1240,7 @@ mod tests {
         };
         let result = webserver::remove_everything(
             plan.server,
-            &plan.nginx_root,
+            &plan.server_root,
             &generated,
             Some(&refusing),
             false,
@@ -1578,7 +1580,7 @@ mod tests {
 
         let plan = Plan::resolve(None, Some(path.clone()), None).unwrap();
 
-        assert_eq!(plan.nginx_root, PathBuf::from("/srv/nginx"));
+        assert_eq!(plan.server_root, PathBuf::from("/srv/nginx"));
         let names: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name())
@@ -1599,7 +1601,7 @@ mod tests {
 
         let plan = Plan::resolve(None, Some(path.clone()), None).unwrap();
 
-        assert_eq!(plan.nginx_root, PathBuf::from("/srv/nginx"));
+        assert_eq!(plan.server_root, PathBuf::from("/srv/nginx"));
         let mut names: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())

@@ -116,7 +116,7 @@ impl RowStatus {
 pub enum Filter {
     #[default]
     All,
-    PendingOnly,
+    NotBlockedOnly,
     BlockedOnly,
 }
 
@@ -124,15 +124,15 @@ impl Filter {
     pub fn matches(self, status: RowStatus) -> bool {
         match self {
             Filter::All => true,
-            Filter::PendingOnly => !status.is_blocked(),
+            Filter::NotBlockedOnly => !status.is_blocked(),
             Filter::BlockedOnly => status.is_blocked(),
         }
     }
 
     pub fn next(self) -> Self {
         match self {
-            Filter::All => Filter::PendingOnly,
-            Filter::PendingOnly => Filter::BlockedOnly,
+            Filter::All => Filter::NotBlockedOnly,
+            Filter::NotBlockedOnly => Filter::BlockedOnly,
             Filter::BlockedOnly => Filter::All,
         }
     }
@@ -140,7 +140,7 @@ impl Filter {
     pub fn label(self) -> &'static str {
         match self {
             Filter::All => "all",
-            Filter::PendingOnly => "not blocked only",
+            Filter::NotBlockedOnly => "not blocked only",
             Filter::BlockedOnly => "blocked only",
         }
     }

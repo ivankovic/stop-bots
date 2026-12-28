@@ -52,6 +52,15 @@ use serde::{Deserialize, Serialize};
 /// How many events are kept. At a few an hour on a busy host, weeks.
 pub const MAX_EVENTS: usize = 300;
 
+/// The words a summary uses to say something went wrong: what
+/// [`Event::failed`] marks, and the first thing [`noteworthy`] keeps.
+const FAILURE_WORDS: &[&str] = &["error", "failed", "could not", "unavailable", "alert"];
+
+/// Whether the lowercased `summary` contains any of `words`.
+fn says(summary: &str, words: &[&str]) -> bool {
+    words.iter().any(|word| summary.contains(word))
+}
+
 /// One thing a scheduled job did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
@@ -76,10 +85,7 @@ impl Event {
 
     /// Whether something went wrong, for the readers that mark it.
     pub fn failed(&self) -> bool {
-        let summary = self.summary.to_lowercase();
-        ["error", "failed", "could not", "unavailable", "alert"]
-            .iter()
-            .any(|word| summary.contains(word))
+        says(&self.summary.to_lowercase(), FAILURE_WORDS)
     }
 }
 
@@ -88,33 +94,31 @@ impl Event {
 /// is all a job leaves behind.
 pub fn noteworthy(job: CronJob, summary: &str) -> bool {
     let summary = summary.to_lowercase();
-    let says = |words: &[&str]| words.iter().any(|word| summary.contains(word));
-    if says(&[
-        "error",
-        "failed",
-        "could not",
-        "unavailable",
-        "skipped",
-        "refused",
-        "alert",
-    ]) {
+    // A failure, or work skipped or refused.
+    if says(&summary, FAILURE_WORDS) || says(&summary, &["skipped", "refused"]) {
         return true;
     }
     // A switch that is off, and work that found nothing to do.
     if summary.is_empty()
-        || says(&[
-            "is off",
-            "are off",
-            "disabled",
-            "switched on",
-            "already up to date",
-            "nothing",
-            "would block",
-        ])
+        || says(
+            &summary,
+            &[
+                "is off",
+                "are off",
+                "disabled",
+                "switched on",
+                "already up to date",
+                "nothing",
+                "would block",
+            ],
+        )
     {
         return false;
     }
-    if says(&["blocked", "applied", "contained", "released", "reloaded"]) {
+    if says(
+        &summary,
+        &["blocked", "applied", "contained", "released", "reloaded"],
+    ) {
         return true;
     }
     job.interval() >= std::time::Duration::from_secs(3_600)

@@ -37,7 +37,7 @@
 //!
 //! - in Block mode, never while only watching;
 //! - for a hit on a feed allowed to contain (Feodo's, by default: see
-//!   `egress::FeedKind::contains_by_default`);
+//!   `egress::FeedKind::allows_containment_by_default`);
 //! - for containers, and for users only when that is switched on too;
 //! - never for root, a user with a login session open right now (most
 //!   likely the operator), or anything on the never-contain list.
@@ -435,13 +435,31 @@ impl LiveFirewall {
                 };
                 let ip = ip.to_string();
                 for flag in ["-s", "-d"] {
-                    let rule = [IPTABLES_EGRESS_CHAIN, flag, ip.as_str(), "-j", "DROP"];
-                    if !succeeds(tool, &[&["-w", "-C"][..], &rule].concat()) {
-                        run_program(
-                            tool,
-                            &[&["-w", "-I"][..], &rule[..1], &["1"], &rule[1..]].concat(),
-                        )
-                        .context(NOT_LOADED)?;
+                    // One rule, checked for with `-C` and, when it is
+                    // absent, inserted at position 1: the head of the
+                    // chain, ahead of the accepts, so containment cuts a
+                    // connection that is already up too.
+                    let check_args = [
+                        "-w",
+                        "-C",
+                        IPTABLES_EGRESS_CHAIN,
+                        flag,
+                        ip.as_str(),
+                        "-j",
+                        "DROP",
+                    ];
+                    if !succeeds(tool, &check_args) {
+                        let insert_args = [
+                            "-w",
+                            "-I",
+                            IPTABLES_EGRESS_CHAIN,
+                            "1",
+                            flag,
+                            ip.as_str(),
+                            "-j",
+                            "DROP",
+                        ];
+                        run_program(tool, &insert_args).context(NOT_LOADED)?;
                     }
                 }
                 Ok(())
@@ -481,9 +499,26 @@ impl LiveFirewall {
                 };
                 let ip = ip.to_string();
                 for flag in ["-s", "-d"] {
-                    let rule = [IPTABLES_EGRESS_CHAIN, flag, ip.as_str(), "-j", "DROP"];
-                    while succeeds(tool, &[&["-w", "-C"][..], &rule].concat()) {
-                        run_program(tool, &[&["-w", "-D"][..], &rule].concat())?;
+                    let check_args = [
+                        "-w",
+                        "-C",
+                        IPTABLES_EGRESS_CHAIN,
+                        flag,
+                        ip.as_str(),
+                        "-j",
+                        "DROP",
+                    ];
+                    let remove_args = [
+                        "-w",
+                        "-D",
+                        IPTABLES_EGRESS_CHAIN,
+                        flag,
+                        ip.as_str(),
+                        "-j",
+                        "DROP",
+                    ];
+                    while succeeds(tool, &check_args) {
+                        run_program(tool, &remove_args)?;
                     }
                 }
                 Ok(())
@@ -509,13 +544,12 @@ impl LiveFirewall {
             .context(NOT_LOADED),
             FirewallBackend::Iptables => {
                 for tool in ["iptables", "ip6tables"] {
-                    let rule = uid_rule(&uid);
-                    if !succeeds(tool, &[&["-w", "-C"][..], &rule].concat()) {
+                    let check_args = uid_args("-C", &uid, None);
+                    if !succeeds(tool, &check_args) {
                         // After the loopback RETURN, which is the chain's
                         // first rule.
-                        let insert =
-                            [&["-w", "-I", IPTABLES_OUT_CHAIN, "2"][..], &rule[1..]].concat();
-                        let result = run_program(tool, &insert).context(NOT_LOADED);
+                        let insert_args = uid_args("-I", &uid, Some("2"));
+                        let result = run_program(tool, &insert_args).context(NOT_LOADED);
                         // ip6tables is missing on a host with IPv6 off,
                         // which leaves nothing to cut off there.
                         if tool == "iptables" {
@@ -561,9 +595,10 @@ impl LiveFirewall {
             }
             FirewallBackend::Iptables => {
                 for tool in ["iptables", "ip6tables"] {
-                    let rule = uid_rule(&uid);
-                    while succeeds(tool, &[&["-w", "-C"][..], &rule].concat()) {
-                        run_program(tool, &[&["-w", "-D"][..], &rule].concat())?;
+                    let check_args = uid_args("-C", &uid, None);
+                    let remove_args = uid_args("-D", &uid, None);
+                    while succeeds(tool, &check_args) {
+                        run_program(tool, &remove_args)?;
                     }
                 }
                 Ok(())
@@ -572,10 +607,16 @@ impl LiveFirewall {
     }
 }
 
-/// The iptables rule that cuts off what `uid` starts, chain first.
-fn uid_rule(uid: &str) -> Vec<&str> {
-    vec![
-        IPTABLES_OUT_CHAIN,
+/// The iptables arguments for `operation` (`-C`, `-D` or `-I`) on the
+/// rule that cuts off what `uid` starts, in [`IPTABLES_OUT_CHAIN`]:
+/// `-w <operation>` and the chain, then `position` for an insert, then
+/// the owner match and the DROP.
+fn uid_args<'a>(operation: &'a str, uid: &'a str, position: Option<&'a str>) -> Vec<&'a str> {
+    let mut args = vec!["-w", operation, IPTABLES_OUT_CHAIN];
+    if let Some(position) = position {
+        args.push(position);
+    }
+    args.extend([
         "-m",
         "owner",
         "--uid-owner",
@@ -586,7 +627,8 @@ fn uid_rule(uid: &str) -> Vec<&str> {
         "ORIGINAL",
         "-j",
         "DROP",
-    ]
+    ]);
+    args
 }
 
 // ---- users ----
@@ -1099,6 +1141,24 @@ impl Response {
     }
 }
 
+/// One unanswered hit with everything answering it depends on: who is
+/// behind it, which feeds list its destination, and whether any of those
+/// feeds may contain what made the hit.
+struct DecidedHit {
+    hit: EgressHit,
+    culprit: Culprit,
+    feeds: Vec<String>,
+    may_contain: bool,
+}
+
+/// A hit picked for automatic containment: which of the pass's decided
+/// hits it came from, and what containing it would act on.
+struct Candidate {
+    /// Index into the pass's `decided`.
+    decided: usize,
+    target: Target,
+}
+
 /// Answers every unanswered hit at `now`: says who it came from and, when
 /// automatic containment allows it, contains them; then keeps every open
 /// containment true to `host`.
@@ -1109,15 +1169,20 @@ pub fn respond(db: &Db, ctx: &Ctx, host: &Host, now: i64) -> Result<Response> {
     let hits = db.unanswered_egress_hits()?;
 
     // Who is behind each hit, and whether its destination may contain.
-    let mut decided: Vec<(EgressHit, Culprit, Vec<String>, bool)> = Vec::new();
+    let mut decided: Vec<DecidedHit> = Vec::new();
     for hit in hits {
         let culprit = culprit(&hit, host);
         let feeds = match hit.destination.parse::<IpAddr>() {
             Ok(address) => egress::feeds_listing(db, address)?,
             Err(_) => Vec::new(),
         };
-        let may = feeds_may_contain(db, &feeds)?;
-        decided.push((hit, culprit, feeds, may));
+        let may_contain = feeds_may_contain(db, &feeds)?;
+        decided.push(DecidedHit {
+            hit,
+            culprit,
+            feeds,
+            may_contain,
+        });
     }
 
     // One destination reached from many sources in a pass is a feed
@@ -1127,7 +1192,7 @@ pub fn respond(db: &Db, ctx: &Ctx, host: &Host, now: i64) -> Result<Response> {
         &str,
         std::collections::BTreeSet<String>,
     > = Default::default();
-    for (hit, culprit, _, _) in &decided {
+    for DecidedHit { hit, culprit, .. } in &decided {
         sources_per_destination
             .entry(hit.destination.as_str())
             .or_default()
@@ -1140,8 +1205,17 @@ pub fn respond(db: &Db, ctx: &Ctx, host: &Host, now: i64) -> Result<Response> {
         .collect();
 
     let automatic = settings.auto && mode == Mode::Block;
-    let mut candidates: Vec<(usize, Target)> = Vec::new();
-    for (index, (hit, culprit, feeds, may)) in decided.iter().enumerate() {
+    let mut candidates: Vec<Candidate> = Vec::new();
+    for (
+        index,
+        DecidedHit {
+            hit,
+            culprit,
+            feeds,
+            may_contain,
+        },
+    ) in decided.iter().enumerate()
+    {
         let blocked = if mode == Mode::Block {
             "blocked"
         } else {
@@ -1172,7 +1246,7 @@ pub fn respond(db: &Db, ctx: &Ctx, host: &Host, now: i64) -> Result<Response> {
         {
             continue;
         }
-        if !may {
+        if !may_contain {
             response.actions.push(format!(
                 "{} not contained: no feed listing {} may contain",
                 target.label(),
@@ -1189,8 +1263,11 @@ pub fn respond(db: &Db, ctx: &Ctx, host: &Host, now: i64) -> Result<Response> {
                 .push(format!("{} not contained: {why}", target.label()));
             continue;
         }
-        if !candidates.iter().any(|(_, t)| t == &target) {
-            candidates.push((index, target));
+        if !candidates.iter().any(|c| c.target == target) {
+            candidates.push(Candidate {
+                decided: index,
+                target,
+            });
         }
     }
 
@@ -1223,14 +1300,15 @@ pub fn respond(db: &Db, ctx: &Ctx, host: &Host, now: i64) -> Result<Response> {
             "{} not contained: the breaker is tripped (`set-containment --reset-breaker`)",
             candidates
                 .iter()
-                .map(|(_, t)| t.label())
+                .map(|c| c.target.label())
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
     }
     if !tripped {
-        for (index, target) in &candidates {
-            let (hit, _, feeds, _) = &decided[*index];
+        for candidate in &candidates {
+            let DecidedHit { hit, feeds, .. } = &decided[candidate.decided];
+            let target = &candidate.target;
             let action = match target.kind() {
                 ContainmentKind::User => settings.user_action,
                 _ => settings.container_action,
@@ -1249,7 +1327,7 @@ pub fn respond(db: &Db, ctx: &Ctx, host: &Host, now: i64) -> Result<Response> {
     }
 
     if ctx.for_real {
-        for (hit, culprit, _, _) in &decided {
+        for DecidedHit { hit, culprit, .. } in &decided {
             let container = match culprit {
                 Culprit::Container(c) => Some((c.id.as_str(), c.name.as_str())),
                 _ => None,

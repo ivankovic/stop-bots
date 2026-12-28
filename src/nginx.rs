@@ -1137,14 +1137,16 @@ pub const CONF_D_DIR_ENV: &str = "STOP_BOTS_NGINX_CONF_D";
 /// such a config at all, so the *whole* server — every unrelated site
 /// included — was one restart away from not coming back.
 ///
-/// **Only a `conf.d` that already exists**, and never one this code
-/// creates. The root is wherever site configs were scanned from, which is
-/// not always the NGINX prefix: the container suite passes
-/// `--root /etc/nginx/sites-enabled`, and creating `conf.d` inside *that*
-/// puts a directory where `include sites-enabled/*` globs, so NGINX tries
-/// to `pread()` a directory and refuses to start. A `conf.d` that is
+/// **Inside the stock tree, only a `conf.d` that already exists**, and
+/// never one this code creates. The root is wherever site configs were
+/// scanned from, which is not always the NGINX prefix: the container suite
+/// passes `--root /etc/nginx/sites-enabled`, and creating `conf.d` inside
+/// *that* puts a directory where `include sites-enabled/*` globs, so NGINX
+/// tries to `pread()` a directory and refuses to start. A `conf.d` that is
 /// already there is one NGINX was built around; one this code invents is a
-/// guess about a glob it cannot see.
+/// guess about a glob it cannot see. (A root outside the stock tree is a
+/// different case — see below: there `<root>/conf.d` is used whether or
+/// not it exists yet, and a write creates it.)
 ///
 /// Takes the root already resolved rather than reading it back out of the
 /// database, because [`root`] lets a `--root` flag win over the stored
@@ -1721,14 +1723,14 @@ pub(crate) fn block_text_serving(config: &BlockConfig, robots: &Path) -> Option<
 /// Narrows a site's config to what is actually safe to emit into *this*
 /// `server` block.
 ///
-/// Only one setting needs this today: HTTP/1.x rejection is dropped in a
-/// block that doesn't terminate TLS. Browsers don't speak HTTP/2 without
-/// it, so there every request is 1.1 and the rule would reject all
-/// traffic — and a site's port-80 redirect and port-443 blocks routinely
-/// share a `server_name`, which means one per-site setting reaches both.
-/// Silently narrowing beats both alternatives: refusing to apply would
-/// make a legitimate setting unusable on a normal two-block site, and
-/// emitting it anyway would take the site down.
+/// Two settings need this today: HTTP/1.x rejection and old-TLS rejection
+/// are both dropped in a block that doesn't terminate TLS. Browsers don't
+/// speak HTTP/2 without it, so there every request is 1.1 and the rule
+/// would reject all traffic — and a site's port-80 redirect and port-443
+/// blocks routinely share a `server_name`, which means one per-site
+/// setting reaches both. Silently narrowing beats both alternatives:
+/// refusing to apply would make a legitimate setting unusable on a normal
+/// two-block site, and emitting it anyway would take the site down.
 ///
 /// Status checks go through here too, so a site whose rule is correctly
 /// omitted from its plain-HTTP block still reads as `UP TO DATE` rather

@@ -1,6 +1,12 @@
-//! End-to-end happy-path test for the db + nginx + bot-list CLI flow:
-//! update-bot-lists -> scan-sites -> apply-blocks, run against a throwaway
-//! copy of the NGINX fixtures. No network access is used.
+//! End-to-end tests that drive the real binary against a throwaway
+//! database and web-server root; no network access is used. Sections:
+//! the original happy path (update-bot-lists -> scan-sites ->
+//! apply-blocks), then batch mode, downloads, a staged host, uninstall,
+//! each web server (NGINX, Apache, Traefik, NPMplus), auto-apply,
+//! maintenance, command-line conventions, detectors, categories and
+//! bots, the firewall, upgrades, terminal safety, repeat offenders,
+//! `--json`, the port-scan detector, egress, the exploit rules and
+//! ModSecurity.
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -6415,6 +6421,17 @@ fn block_probe_paths(db: &Path, log: &Path) -> assert_cmd::assert::Assert {
         .success()
 }
 
+/// One day in seconds, the unit block durations are stored in.
+const SECS_PER_DAY: i64 = 86_400;
+/// Half a day in seconds; added before dividing so the division rounds
+/// to the nearest day instead of truncating.
+const HALF_DAY_SECS: i64 = SECS_PER_DAY / 2;
+
+/// Whole days between two timestamps, rounded to the nearest day.
+fn rounded_days(created: i64, expires: i64) -> i64 {
+    (expires - created + HALF_DAY_SECS) / SECS_PER_DAY
+}
+
 /// How long the live block of `address` was made for, in days.
 fn days_blocked(db: &Path, address: &str) -> i64 {
     let rules = stop_bots::db::Db::open(db)
@@ -6425,7 +6442,7 @@ fn days_blocked(db: &Path, address: &str) -> i64 {
         .iter()
         .find(|r| r.address == address)
         .unwrap_or_else(|| panic!("{address} is not blocked; rules: {rules:?}"));
-    (rule.expires_at.unwrap() - rule.created_at.unwrap() + 43_200) / 86_400
+    rounded_days(rule.created_at.unwrap(), rule.expires_at.unwrap())
 }
 
 /// Ends every block now, the way its expiry would.

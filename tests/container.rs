@@ -474,24 +474,35 @@ impl Network {
     }
 }
 
-/// Runs a shell command inside a container, returning (exit status
-/// success, stdout, stderr). The one `docker exec` every assertion in this
-/// file flows through.
-fn exec_in(container: &str, cmd: &str) -> (bool, String, String) {
+/// The outcome of a shell command run inside a container: whether it
+/// exited zero, and what it wrote to stdout and stderr.
+struct ExecOutput {
+    success: bool,
+    stdout: String,
+    stderr: String,
+}
+
+/// Runs a shell command inside a container. The one `docker exec`
+/// every assertion in this file flows through.
+fn exec_in(container: &str, cmd: &str) -> ExecOutput {
     let out = Command::new(runtime())
         .args(["exec", container, "sh", "-c", cmd])
         .output()
         .expect("failed to exec in the container");
-    (
-        out.status.success(),
-        String::from_utf8_lossy(&out.stdout).to_string(),
-        String::from_utf8_lossy(&out.stderr).to_string(),
-    )
+    ExecOutput {
+        success: out.status.success(),
+        stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+    }
 }
 
 /// [`exec_in`], asserting the command succeeded.
 fn sh_in(container: &str, cmd: &str) -> String {
-    let (ok, stdout, stderr) = exec_in(container, cmd);
+    let ExecOutput {
+        success: ok,
+        stdout,
+        stderr,
+    } = exec_in(container, cmd);
     assert!(
         ok,
         "command failed: {cmd}\nstdout:\n{stdout}\nstderr:\n{stderr}"
@@ -673,9 +684,9 @@ impl Server {
         server
     }
 
-    /// Runs a shell command inside the container, returning
-    /// (exit status success, stdout, stderr).
-    fn run(&self, cmd: &str) -> (bool, String, String) {
+    /// Runs a shell command inside the container, returning an
+    /// [`ExecOutput`].
+    fn run(&self, cmd: &str) -> ExecOutput {
         exec_in(&self.name, cmd)
     }
 
@@ -707,7 +718,11 @@ impl Server {
     }
 
     fn stop_bots_expect_failure(&self, args: &str) -> String {
-        let (ok, stdout, stderr) = self.run(&format!("stop-bots {args} --db /tmp/db.sqlite3"));
+        let ExecOutput {
+            success: ok,
+            stdout,
+            stderr,
+        } = self.run(&format!("stop-bots {args} --db /tmp/db.sqlite3"));
         assert!(!ok, "expected failure but it succeeded: {args}\n{stdout}");
         format!("{stdout}{stderr}")
     }
@@ -720,7 +735,7 @@ impl Server {
     /// `444` response is *supposed* to do. Its `%{http_code}` of `000` is
     /// the result, not a failure to collect one.
     fn status(&self, path: &str, extra_curl_args: &str) -> String {
-        let (_, stdout, _) = self.run(&format!(
+        let ExecOutput { stdout, .. } = self.run(&format!(
             "curl -s -o /dev/null -w '%{{http_code}}' {extra_curl_args} \
              http://127.0.0.1:8080{path}"
         ));
@@ -730,7 +745,7 @@ impl Server {
     /// The same, against another port — for the two-site tests, where the
     /// second `server` block is what has to behave differently.
     fn status_on(&self, port: u16, path: &str, extra_curl_args: &str) -> String {
-        let (_, stdout, _) = self.run(&format!(
+        let ExecOutput { stdout, .. } = self.run(&format!(
             "curl -s -o /dev/null -w '%{{http_code}}' {extra_curl_args} \
              http://127.0.0.1:{port}{path}"
         ));
@@ -746,7 +761,11 @@ impl Server {
     /// Validates the live config the way an admin would, and returns
     /// NGINX's own message so a failure names the directive.
     fn nginx_t(&self) -> (bool, String) {
-        let (ok, stdout, stderr) = self.run("nginx -t");
+        let ExecOutput {
+            success: ok,
+            stdout,
+            stderr,
+        } = self.run("nginx -t");
         (ok, format!("{stdout}{stderr}"))
     }
 
@@ -757,7 +776,7 @@ impl Server {
         self.run(&format!(
             "nft get element inet stop_bots {set} '{{ {element} }}'"
         ))
-        .0
+        .success
     }
 
     /// Renders the firewall for `backend` into `/tmp/fw` and loads it the
@@ -916,7 +935,7 @@ impl Host {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let mut last = String::new();
         while std::time::Instant::now() < deadline {
-            let (_, stdout, stderr) = self.run("systemctl is-system-running");
+            let ExecOutput { stdout, stderr, .. } = self.run("systemctl is-system-running");
             last = format!("{stdout}{stderr}");
             match last.trim() {
                 "running" | "degraded" => return,
@@ -926,9 +945,9 @@ impl Host {
         panic!("systemd never finished booting; last state was {last:?}");
     }
 
-    /// Runs a shell command inside the container, returning
-    /// (exit status success, stdout, stderr).
-    fn run(&self, cmd: &str) -> (bool, String, String) {
+    /// Runs a shell command inside the container, returning an
+    /// [`ExecOutput`].
+    fn run(&self, cmd: &str) -> ExecOutput {
         exec_in(&self.name, cmd)
     }
 
@@ -950,13 +969,21 @@ impl Host {
     /// Raising the production timeout to suit a test bench would be the
     /// wrong direction — five seconds is chosen so that a genuine deadlock
     /// still surfaces as an error instead of a hang.
-    fn run_uncontended(&self, cmd: &str) -> (bool, String, String) {
+    fn run_uncontended(&self, cmd: &str) -> ExecOutput {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
-            let (ok, stdout, stderr) = self.run(cmd);
+            let ExecOutput {
+                success: ok,
+                stdout,
+                stderr,
+            } = self.run(cmd);
             let said = format!("{stdout}{stderr}");
             if !said.contains("database is locked") {
-                return (ok, stdout, stderr);
+                return ExecOutput {
+                    success: ok,
+                    stdout,
+                    stderr,
+                };
             }
             if std::time::Instant::now() >= deadline {
                 panic!("`{cmd}` never got the database lock in 30s:\n{said}");
@@ -974,14 +1001,15 @@ impl Host {
     /// leaves its reason, and the reason is the whole point of these
     /// tests.
     fn journal(&self, unit: &str) -> String {
-        let (_, stdout, stderr) = self.run(&format!("journalctl -u {unit} --no-pager -o cat"));
+        let ExecOutput { stdout, stderr, .. } =
+            self.run(&format!("journalctl -u {unit} --no-pager -o cat"));
         format!("{stdout}{stderr}")
     }
 
     /// Starts a unit without asserting it worked, for the cases where
     /// failing *is* the expected outcome.
     fn try_start(&self, unit: &str) -> bool {
-        self.run(&format!("systemctl start {unit}")).0
+        self.run(&format!("systemctl start {unit}")).success
     }
 
     /// The live nftables ruleset.
@@ -1020,8 +1048,13 @@ impl Host {
 
     /// Runs `command` as a oneshot unit carrying the sandbox of `unit`, a
     /// unit `install` wrote, every directive but `ExecStart` and `Type`
-    /// copied from it, and returns whether it succeeded. `mangle` edits the
-    /// copy first, so a test can take a directive away.
+    /// copied from it, and returns whether it succeeded.
+    ///
+    /// `sed_pipeline` is interpolated into the shell command after sed's
+    /// input file, just before the redirect: either empty, or a shell
+    /// pipeline starting with `|` that filters sed's output — the one
+    /// call site that passes one pipes it through a second `sed` that
+    /// edits a directive, so a test can take that directive away.
     ///
     /// Its `Condition*` lines go too: the firewall unit's
     /// `ConditionPathExists` would otherwise skip a probe whose script is
@@ -1035,7 +1068,7 @@ impl Host {
         unit: &str,
         probe: &str,
         command: &str,
-        mangle: &str,
+        sed_pipeline: &str,
     ) -> bool {
         self.sh(&format!(
             "cat > /run/{probe}.exec <<'STOP_BOTS_PROBE'\nExecStart={command}\nSTOP_BOTS_PROBE"
@@ -1046,7 +1079,7 @@ impl Host {
                  -e 's|^Type=.*|Type=oneshot|' \
                  -e 's|^Restart=.*||' \
                  -e '/^Condition/d' \
-                 /etc/systemd/system/{unit} {mangle} \
+                 /etc/systemd/system/{unit} {sed_pipeline} \
                  > /etc/systemd/system/{probe}.service\n\
              systemctl daemon-reload",
         ));
@@ -1103,7 +1136,7 @@ fn the_installed_cron_line_runs_the_schedule() {
 
     let rules = host
         .run_uncontended(&format!("stop-bots list-firewall-rules --db {HOST_DB}"))
-        .1;
+        .stdout;
     assert!(
         rules.contains("203.0.113.77"),
         "the cron line did not block the prober:\n{rules}"
@@ -1169,7 +1202,11 @@ fn uninstall_puts_the_host_back_as_it_was() {
         );
     }
 
-    let (ok, stdout, stderr) = host.run("stop-bots uninstall");
+    let ExecOutput {
+        success: ok,
+        stdout,
+        stderr,
+    } = host.run("stop-bots uninstall");
 
     let said = format!("{stdout}{stderr}");
     assert!(ok, "uninstall failed:\n{said}");
@@ -1186,7 +1223,11 @@ fn uninstall_puts_the_host_back_as_it_was() {
         "/etc/stop-bots/host.conf",
         "{said}"
     );
-    let (valid, out, err) = host.run("nginx -t");
+    let ExecOutput {
+        success: valid,
+        stdout: out,
+        stderr: err,
+    } = host.run("nginx -t");
     assert!(
         valid,
         "NGINX does not load what uninstall left:\n{out}{err}"
@@ -1203,7 +1244,7 @@ fn uninstall_puts_the_host_back_as_it_was() {
     }
     assert_eq!(served.trim(), "200", "the running NGINX still blocks");
     assert!(
-        host.run(&format!("test -f {HOST_DB}")).0 && said.contains(HOST_DB),
+        host.run(&format!("test -f {HOST_DB}")).success && said.contains(HOST_DB),
         "the database must be kept, and the output must say where:\n{said}"
     );
 }
@@ -1234,7 +1275,7 @@ fn the_boot_unit_can_load_rules_but_not_write_or_reach_systemd() {
         "| sed -e 's/^RestrictAddressFamilies=.*/& AF_UNIX/'",
     );
     assert!(
-        with_unix && host.run("test -e /etc/cron.d/stop-bots-escaped").0,
+        with_unix && host.run("test -e /etc/cron.d/stop-bots-escaped").success,
         "the control could not reach systemd, so the refusal below proves nothing. journal:\n{}",
         host.journal("probe-boot-with-unix.service")
     );
@@ -1242,7 +1283,7 @@ fn the_boot_unit_can_load_rules_but_not_write_or_reach_systemd() {
 
     let escaped = host.oneshot_under_sandbox_of(unit, "probe-boot-escape", escape, "");
     assert!(
-        !escaped && !host.run("test -e /etc/cron.d/stop-bots-escaped").0,
+        !escaped && !host.run("test -e /etc/cron.d/stop-bots-escaped").success,
         "a script run by the boot unit had systemd write /etc/cron.d for it"
     );
     let wrote = host.oneshot_under_sandbox_of(
@@ -1252,7 +1293,7 @@ fn the_boot_unit_can_load_rules_but_not_write_or_reach_systemd() {
         "",
     );
     assert!(
-        !wrote && !host.run("test -e /etc/cron.d/stop-bots-probe").0,
+        !wrote && !host.run("test -e /etc/cron.d/stop-bots-probe").success,
         "a script run by the boot unit wrote /etc/cron.d"
     );
 
@@ -1261,7 +1302,7 @@ fn the_boot_unit_can_load_rules_but_not_write_or_reach_systemd() {
     host.sh("systemctl restart stop-bots-firewall.service");
     assert!(
         host.run("nft get element inet stop_bots block_v4 '{ 203.0.113.90 }'")
-            .0,
+            .success,
         "the hardened boot unit did not load the applied rules. journal:\n{}",
         host.journal(unit)
     );
@@ -1607,7 +1648,11 @@ fn status_names_an_env_file_nginx_really_serves() {
     let server = Server::start("stop-bots-exposed");
     server.sh("printf 'DB_PASSWORD=hunter2\\n' > /var/www/test/.env");
 
-    let (_, out, err) = server.run("stop-bots status --db /tmp/db.sqlite3");
+    let ExecOutput {
+        stdout: out,
+        stderr: err,
+        ..
+    } = server.run("stop-bots status --db /tmp/db.sqlite3");
     let said = format!("{out}{err}");
     assert!(
         said.contains("[CRITICAL] No secrets served")
@@ -1619,7 +1664,11 @@ fn status_names_an_env_file_nginx_really_serves() {
         "sed -i '/server_name/a location ~ /\\\\.(?!well-known) { deny all; }' \
          /etc/nginx/sites-enabled/test-site.conf && nginx -t && nginx -s reload && sleep 1",
     );
-    let (_, out, err) = server.run("stop-bots status --db /tmp/db.sqlite3");
+    let ExecOutput {
+        stdout: out,
+        stderr: err,
+        ..
+    } = server.run("stop-bots status --db /tmp/db.sqlite3");
     let said = format!("{out}{err}");
     assert!(
         said.contains("[OK] No secrets served"),
@@ -1803,7 +1852,11 @@ fn status_reports_generated_rules_that_never_reached_the_kernel() {
 
     // Written, never applied — exactly what `render-firewall` promises and
     // exactly the gap nothing used to look at.
-    let (ok, out, err) = host.run_uncontended(&format!("stop-bots status --db {HOST_DB}"));
+    let ExecOutput {
+        success: ok,
+        stdout: out,
+        stderr: err,
+    } = host.run_uncontended(&format!("stop-bots status --db {HOST_DB}"));
     let said = format!("{out}{err}");
     assert!(
         !ok,
@@ -1819,7 +1872,11 @@ fn status_reports_generated_rules_that_never_reached_the_kernel() {
     // is a set element now, and the count has to find it there rather
     // than call the ruleset behind.
     host.sh("nft -f /etc/stop-bots/firewall.nft");
-    let (ok, out, err) = host.run_uncontended(&format!("stop-bots status --db {HOST_DB}"));
+    let ExecOutput {
+        success: ok,
+        stdout: out,
+        stderr: err,
+    } = host.run_uncontended(&format!("stop-bots status --db {HOST_DB}"));
     let said = format!("{out}{err}");
     assert!(
         !said.contains("none loaded into the kernel") && !said.contains("behind"),
@@ -1847,7 +1904,11 @@ fn status_notices_that_the_ruleset_will_not_survive_a_reboot() {
     let host = Host::start("stop-bots-status-persist");
     let not_reapplied = "nothing re-applies /etc/stop-bots/firewall.nft at boot";
 
-    let (_, out, err) = host.run_uncontended(&format!("stop-bots status --db {HOST_DB}"));
+    let ExecOutput {
+        stdout: out,
+        stderr: err,
+        ..
+    } = host.run_uncontended(&format!("stop-bots status --db {HOST_DB}"));
     let said = format!("{out}{err}");
     assert!(
         said.contains(not_reapplied),
@@ -1855,7 +1916,11 @@ fn status_notices_that_the_ruleset_will_not_survive_a_reboot() {
     );
 
     host.sh("systemctl enable nftables.service");
-    let (_, out, err) = host.run_uncontended(&format!("stop-bots status --db {HOST_DB}"));
+    let ExecOutput {
+        stdout: out,
+        stderr: err,
+        ..
+    } = host.run_uncontended(&format!("stop-bots status --db {HOST_DB}"));
     let said = format!("{out}{err}");
     assert!(
         said.contains(not_reapplied),
@@ -1864,7 +1929,11 @@ fn status_notices_that_the_ruleset_will_not_survive_a_reboot() {
     );
 
     host.sh("stop-bots install firewall");
-    let (_, out, err) = host.run_uncontended(&format!("stop-bots status --db {HOST_DB}"));
+    let ExecOutput {
+        stdout: out,
+        stderr: err,
+        ..
+    } = host.run_uncontended(&format!("stop-bots status --db {HOST_DB}"));
     let said = format!("{out}{err}");
     assert!(
         said.contains("/etc/stop-bots/firewall.nft is re-applied at boot"),
@@ -1906,13 +1975,13 @@ fn the_boot_unit_loads_only_what_was_applied() {
 
     assert!(
         host.run("nft get element inet stop_bots block_v4 '{ 203.0.113.70 }'")
-            .0,
+            .success,
         "the applied rule did not come back with the unit"
     );
     assert!(
         !host
             .run("nft get element inet stop_bots block_v4 '{ 203.0.113.71 }'")
-            .0,
+            .success,
         "a rule nobody applied was loaded by the boot unit"
     );
 }
@@ -1928,8 +1997,11 @@ fn status_run_without_root_says_it_could_not_look() {
     host.sh("useradd --create-home --shell /bin/sh checker");
     host.sh("install -d -o checker /home/checker/state");
 
-    let (_, out, err) =
-        host.run("su checker -c 'stop-bots status --db /home/checker/state/db.sqlite3'");
+    let ExecOutput {
+        stdout: out,
+        stderr: err,
+        ..
+    } = host.run("su checker -c 'stop-bots status --db /home/checker/state/db.sqlite3'");
     let said = format!("{out}{err}");
     assert!(
         said.contains("UNKNOWN"),
@@ -1965,7 +2037,7 @@ fn batch_follows_the_stored_backend_unless_the_flag_says_otherwise() {
     // No --backend: the stored choice has to decide both syntax and path.
     host.stop_bots("batch --no-fetch --force --root /etc/nginx/sites-enabled");
     assert!(
-        !host.run("test -e /etc/stop-bots/firewall.next.nft").0,
+        !host.run("test -e /etc/stop-bots/firewall.next.nft").success,
         "a crontab-shaped run wrote an nftables script to a host set to iptables"
     );
     let written = host.sh("cat /etc/stop-bots/firewall.next.sh");
@@ -2385,7 +2457,7 @@ fn a_trusted_address_is_served_past_blocks_and_never_rate_limited() {
         "untrusted again, the burst should be limited: {codes}"
     );
 
-    let (_, log, _) = server.run("cat /var/log/nginx/error.log");
+    let ExecOutput { stdout: log, .. } = server.run("cat /var/log/nginx/error.log");
     assert!(
         !log.contains("[emerg]"),
         "NGINX rejected a reload that `nginx -t` passed:\n{log}"
@@ -2619,7 +2691,11 @@ fn hostile_stored_entries_block_exactly_their_client_under_a_real_nginx() {
     );
 
     let (applied, warned) = {
-        let (ok, stdout, stderr) = host.run(&format!(
+        let ExecOutput {
+            success: ok,
+            stdout,
+            stderr,
+        } = host.run(&format!(
             "stop-bots apply-blocks --root /etc/nginx/sites-enabled --no-reload --db {db}"
         ));
         assert!(ok, "apply-blocks failed:\n{stdout}{stderr}");
@@ -2629,7 +2705,11 @@ fn hostile_stored_entries_block_exactly_their_client_under_a_real_nginx() {
         warned.contains(r#"exempt path "/x\\|""#) && warned.contains(r#"exempt path "/x\\(""#),
         "the unwritten exemptions were not named:\n{applied}{warned}"
     );
-    let (ok, stdout, stderr) = host.run("nginx -t");
+    let ExecOutput {
+        success: ok,
+        stdout,
+        stderr,
+    } = host.run("nginx -t");
     assert!(
         ok,
         "nginx rejected the generated config:\n{stdout}{stderr}\n{}",
@@ -2643,7 +2723,7 @@ fn hostile_stored_entries_block_exactly_their_client_under_a_real_nginx() {
             "curl -s -o /dev/null -w '%{{http_code}}' -A {} http://127.0.0.1:8080/",
             sh_quoted(user_agent)
         ))
-        .1
+        .stdout
         .trim()
         .to_string()
     };
@@ -2718,7 +2798,11 @@ fn generated_firewall_scripts_load_into_real_nftables() {
     server.stop_bots("render-firewall --backend nftables --out /tmp/fw.nft --force");
 
     // `-c` is a parse-and-check that touches nothing, then the real load.
-    let (ok, stdout, stderr) = server.run("nft -c -f /tmp/fw.nft");
+    let ExecOutput {
+        success: ok,
+        stdout,
+        stderr,
+    } = server.run("nft -c -f /tmp/fw.nft");
     assert!(ok, "nft rejected the generated script:\n{stdout}{stderr}");
     server.sh("nft -f /tmp/fw.nft");
 
@@ -2840,7 +2924,7 @@ impl Client {
     /// curl's exit code, 7 for a refusal (a closed port answering) and 28
     /// for a timeout (a port whose packets are dropped).
     fn connect(&self, host: &str, port: u16) -> String {
-        let (_, stdout, _) = exec_in(
+        let ExecOutput { stdout, .. } = exec_in(
             &self.name,
             &format!("curl -s --max-time 3 telnet://{host}:{port} </dev/null; echo $?"),
         );
@@ -3002,14 +3086,16 @@ fn batch_without_apply_writes_both_and_enforces_neither() {
 
     // Beside `--out`, which names the applied script: nothing was applied.
     assert!(
-        server.run("test -s /tmp/fw.next.nft").0,
+        server.run("test -s /tmp/fw.next.nft").success,
         "the script should have been written"
     );
     assert!(
-        !server.run("test -e /tmp/fw.nft").0,
+        !server.run("test -e /tmp/fw.nft").success,
         "and not where the applied script goes"
     );
-    let (loaded, _, _) = server.run("nft list table inet stop_bots");
+    let ExecOutput {
+        success: loaded, ..
+    } = server.run("nft list table inet stop_bots");
     assert!(!loaded, "but nothing should have been loaded into nftables");
     assert_eq!(
         server.status("/", "-H 'User-Agent: BadBot/1.0'"),
@@ -3044,7 +3130,9 @@ fn rendering_refuses_to_lock_out_a_connected_admin() {
         output.contains("198.51.100.42"),
         "the refusal should name the admin it would cut off:\n{output}"
     );
-    let (exists, _, _) = server.run("test -f /tmp/fw.nft");
+    let ExecOutput {
+        success: exists, ..
+    } = server.run("test -f /tmp/fw.nft");
     assert!(!exists, "nothing may be written when the guard refuses");
 }
 
@@ -3154,7 +3242,11 @@ fn a_timed_block_is_loaded_with_a_timeout_that_the_kernel_honours() {
     // Loaded and looked up in one exec, so a slow runner cannot spend the
     // timeout between the two.
     server.sh("sed -E 's/timeout [0-9dhms]+/timeout 4s/' /tmp/fw > /tmp/fw-short");
-    let (present, _, stderr) = server
+    let ExecOutput {
+        success: present,
+        stderr,
+        ..
+    } = server
         .run("nft -f /tmp/fw-short && nft get element inet stop_bots block_v4 '{ 203.0.113.50 }'");
     assert!(
         present,
@@ -3345,7 +3437,11 @@ fn a_failed_iptables_apply_leaves_the_previous_chain_whole() {
         server.sh("cat /tmp/fw-broken").contains("not-an-address"),
         "the test did not manage to break the script"
     );
-    let (ok, _, stderr) = server.run("sh /tmp/fw-broken");
+    let ExecOutput {
+        success: ok,
+        stderr,
+        ..
+    } = server.run("sh /tmp/fw-broken");
     assert!(!ok, "the broken script should fail");
     assert!(stderr.contains("not-an-address"), "stderr was:\n{stderr}");
 
@@ -3628,7 +3724,7 @@ impl Client {
     /// The status code for `url`, `000` when nothing answered: the
     /// stranger's host serves the distribution's default site, on port 80.
     fn status_of(&self, url: &str, extra: &str) -> String {
-        let (_, stdout, _) = exec_in(
+        let ExecOutput { stdout, .. } = exec_in(
             &self.name,
             &format!("curl -s -o /dev/null -w '%{{http_code}}' {extra} {url}"),
         );
@@ -3639,15 +3735,7 @@ impl Client {
     /// passed: a reload is asynchronous, and an old worker can still
     /// answer the first request after one.
     fn eventually(&self, url: &str, extra: &str, want: &str) -> String {
-        let mut got = String::new();
-        for _ in 0..50 {
-            got = self.status_of(url, extra);
-            if got == want {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        got
+        poll_until(want, || self.status_of(url, extra))
     }
 }
 
@@ -3656,7 +3744,11 @@ impl Host {
     /// what it printed. A stranger has no reason to expect any of them to
     /// fail, so a failure is the finding, with everything it said.
     fn quick_start(&self, command: &str) -> String {
-        let (ok, stdout, stderr) = self.run(command);
+        let ExecOutput {
+            success: ok,
+            stdout,
+            stderr,
+        } = self.run(command);
         let said = format!("{stdout}{stderr}");
         assert!(ok, "`{command}` failed on a fresh host:\n{said}");
         said
@@ -3813,7 +3905,7 @@ fn a_stranger_follows_the_quick_start(distro: Distro, web: Web) {
         host.run(&format!(
             "nft get element inet stop_bots block_v4 '{{ {address} }}'"
         ))
-        .0
+        .success
     };
     assert!(
         in_kernel(&prober),
@@ -3884,7 +3976,11 @@ fn a_stranger_follows_the_quick_start(distro: Distro, web: Web) {
         pristine,
         "--purge left something behind. It said:\n{purged}"
     );
-    let (valid, out, err) = host.run(web.config_test());
+    let ExecOutput {
+        success: valid,
+        stdout: out,
+        stderr: err,
+    } = host.run(web.config_test());
     assert!(
         valid,
         "{} does not load what uninstall left:\n{out}{err}",
@@ -3994,7 +4090,7 @@ impl Apache {
         apache
     }
 
-    fn run(&self, cmd: &str) -> (bool, String, String) {
+    fn run(&self, cmd: &str) -> ExecOutput {
         exec_in(&self.name, cmd)
     }
 
@@ -4021,7 +4117,11 @@ impl Apache {
     /// graceful restart — asynchronous, so this waits for it.
     fn apply(&self) -> String {
         let said = self.stop_bots("apply-blocks");
-        let (ok, stdout, stderr) = self.run("apache2ctl configtest");
+        let ExecOutput {
+            success: ok,
+            stdout,
+            stderr,
+        } = self.run("apache2ctl configtest");
         assert!(ok, "the generated config does not load:\n{stdout}{stderr}");
         std::thread::sleep(std::time::Duration::from_millis(700));
         self.wait_until_serving();
@@ -4040,7 +4140,7 @@ impl Apache {
 
     /// The status Apache answers `path` with, `000` for no answer.
     fn status(&self, path: &str, curl_args: &str) -> String {
-        let (_, stdout, _) = self.run(&format!(
+        let ExecOutput { stdout, .. } = self.run(&format!(
             "curl -s -o /dev/null -w '%{{http_code}}' {curl_args} http://127.0.0.1:8080{path}"
         ));
         stdout.trim().to_string()
@@ -4238,7 +4338,11 @@ fn apache_without_mod_rewrite_refuses_and_puts_everything_back() {
     let before = apache.sh(&format!("cat {APACHE_SITE}"));
     apache.seed_bot("evilbot", "EvilBot");
 
-    let (ok, stdout, stderr) = apache.run("stop-bots apply-blocks --db /tmp/db.sqlite3");
+    let ExecOutput {
+        success: ok,
+        stdout,
+        stderr,
+    } = apache.run("stop-bots apply-blocks --db /tmp/db.sqlite3");
     let said = format!("{stdout}{stderr}");
     assert!(!ok, "the apply succeeded without mod_rewrite:\n{said}");
     assert!(said.contains("a2enmod rewrite"), "the apply said:\n{said}");
@@ -4269,7 +4373,11 @@ fn apache_uninstall_puts_the_site_back_byte_for_byte() {
     );
     apache.sh("test ! -e /etc/apache2/conf-enabled/stop-bots-trusted.conf");
     apache.sh("test ! -e /etc/stop-bots/apache/robots.txt");
-    let (ok, stdout, stderr) = apache.run("apache2ctl configtest");
+    let ExecOutput {
+        success: ok,
+        stdout,
+        stderr,
+    } = apache.run("apache2ctl configtest");
     assert!(ok, "Apache's config no longer loads:\n{stdout}{stderr}");
     std::thread::sleep(std::time::Duration::from_millis(700));
     assert_eq!(apache.status("/", BAD_AGENT), "200");
@@ -4307,9 +4415,10 @@ fn apache_access_log_is_read_by_the_detectors() {
 
 impl Apache {}
 
-/// Polls `status` until it is `want`, for up to five seconds: a graceful
-/// restart is asynchronous, and an old child can still answer first.
-fn eventually(want: &str, status: impl Fn() -> String) -> String {
+/// Polls `status` until it is `want`, for up to five seconds (50 tries,
+/// 100ms apart): a reload or graceful restart is asynchronous, and an old
+/// worker can still answer the first request after one.
+fn poll_until(want: &str, status: impl Fn() -> String) -> String {
     let mut got = String::new();
     for _ in 0..50 {
         got = status();
@@ -4339,7 +4448,7 @@ impl Apache {
 
     /// The status `url` answers with for `host`, `000` for no answer.
     fn status_at(&self, url: &str, host: &str, curl_args: &str) -> String {
-        let (_, stdout, _) = self.run(&format!(
+        let ExecOutput { stdout, .. } = self.run(&format!(
             "curl -sk -o /dev/null -w '%{{http_code}}' -H 'Host: {host}' {curl_args} {url}"
         ));
         stdout.trim().to_string()
@@ -4347,7 +4456,7 @@ impl Apache {
 
     fn body_at(&self, url: &str, host: &str, curl_args: &str) -> String {
         self.run(&format!("curl -sk -H 'Host: {host}' {curl_args} {url}"))
-            .1
+            .stdout
     }
 }
 
@@ -4424,7 +4533,11 @@ fn apache_writes_the_http_1x_rule_only_once_http2_is_on() {
     apache.stop_bots("set-site-rule --site multi.example --rule http-1x --enabled true");
     let before = apache.sh("cat /etc/apache2/sites-available/multi.conf");
 
-    let (ok, stdout, stderr) = apache.run("stop-bots apply-blocks --db /tmp/db.sqlite3");
+    let ExecOutput {
+        success: ok,
+        stdout,
+        stderr,
+    } = apache.run("stop-bots apply-blocks --db /tmp/db.sqlite3");
     assert!(!ok, "applied without HTTP/2:\n{stdout}{stderr}");
     assert!(stderr.contains("HTTP/1.x"), "said:\n{stderr}");
     assert_eq!(
@@ -4436,7 +4549,7 @@ fn apache_writes_the_http_1x_rule_only_once_http2_is_on() {
     apache.apply();
     let tls = "https://127.0.0.1:8443/";
     assert_eq!(
-        eventually("403", || apache.status_at(
+        poll_until("403", || apache.status_at(
             tls,
             "multi.example",
             "--http1.1"
@@ -4594,7 +4707,11 @@ fn apache_refuses_a_site_that_switches_rewriting_off() {
     );
     apache.seed_bot("evilbot", "EvilBot");
 
-    let (ok, stdout, stderr) = apache.run("stop-bots apply-blocks --db /tmp/db.sqlite3");
+    let ExecOutput {
+        success: ok,
+        stdout,
+        stderr,
+    } = apache.run("stop-bots apply-blocks --db /tmp/db.sqlite3");
     assert!(!ok, "applied anyway:\n{stdout}{stderr}");
     assert!(stderr.contains("RewriteEngine Off"), "said:\n{stderr}");
     let file = apache.sh("cat /etc/apache2/sites-available/off.conf");
@@ -4912,9 +5029,12 @@ impl Host {
             !units.contains("stop-bots-web") && !units.contains("stop-bots-helper"),
             "a console unit is left:\n{units}"
         );
-        assert!(!self.run("id stop-bots").0, "the console's user is left");
         assert!(
-            !self.run("ss -ltn | grep -q ':8787 '").0,
+            !self.run("id stop-bots").success,
+            "the console's user is left"
+        );
+        assert!(
+            !self.run("ss -ltn | grep -q ':8787 '").success,
             "something still listens on the console's port"
         );
     }
@@ -4922,7 +5042,10 @@ impl Host {
     /// Waits up to 30s for `unit` to be active.
     fn wait_until_active(&self, unit: &str) {
         for _ in 0..300 {
-            if self.run(&format!("systemctl is-active --quiet {unit}")).0 {
+            if self
+                .run(&format!("systemctl is-active --quiet {unit}"))
+                .success
+            {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -4941,7 +5064,7 @@ impl Host {
         self.run(&format!(
             "curl -s -o /dev/null -w '%{{http_code}}' {curl_args} http://127.0.0.1:{port}{path}"
         ))
-        .1
+        .stdout
         .trim()
         .to_string()
     }
@@ -4979,7 +5102,7 @@ fn upgrading_a_0_1_1_nginx_host_changes_nothing_until_it_is_applied() {
     );
     let status = host
         .run_uncontended(&format!("stop-bots status --db {HOST_DB}"))
-        .1;
+        .stdout;
     let not_applied: std::collections::BTreeSet<String> = status
         .lines()
         .find_map(|line| line.split_once("site(s) not applied: "))
@@ -5025,7 +5148,7 @@ fn a_0_1_1_nginx_host_applies_what_it_had_after_the_upgrade() {
     host.stop_bots("apply-blocks");
     let status = host
         .run_uncontended(&format!("stop-bots status --db {HOST_DB}"))
-        .1;
+        .stdout;
     assert!(
         status.contains("3 site(s) applied"),
         "the sites do not read as applied:\n{status}"
@@ -5060,7 +5183,7 @@ fn a_0_1_1_nginx_host_applies_what_it_had_after_the_upgrade() {
         ),
     ] {
         assert_eq!(
-            eventually(expected, || host.status_at(port, path, curl_args)),
+            poll_until(expected, || host.status_at(port, path, curl_args)),
             expected,
             "{why}"
         );
@@ -5093,7 +5216,11 @@ fn a_0_1_1_nginx_host_can_go_back_through_the_pre_upgrade_backup() {
         .collect();
 
     host.sh("install -m 755 /usr/local/bin/stop-bots-0.1.1 /usr/local/bin/stop-bots");
-    let (ok, stdout, stderr) = host.run(&format!("stop-bots apply-blocks --db {HOST_DB}"));
+    let ExecOutput {
+        success: ok,
+        stdout,
+        stderr,
+    } = host.run(&format!("stop-bots apply-blocks --db {HOST_DB}"));
     assert!(
         !ok,
         "0.1.1 opened a database with a newer schema:\n{stdout}{stderr}"
@@ -5104,7 +5231,11 @@ fn a_0_1_1_nginx_host_can_go_back_through_the_pre_upgrade_backup() {
     }
 
     host.sh(&format!("cp {HOST_DB}.bak-v6 {HOST_DB}"));
-    let (ok, stdout, stderr) = host.run(&format!("stop-bots apply-blocks --db {HOST_DB}"));
+    let ExecOutput {
+        success: ok,
+        stdout,
+        stderr,
+    } = host.run(&format!("stop-bots apply-blocks --db {HOST_DB}"));
     assert!(
         ok,
         "0.1.1 cannot apply with the pre-upgrade database put back:\n{stdout}{stderr}"
@@ -5117,14 +5248,18 @@ fn a_0_1_1_nginx_host_can_go_back_through_the_pre_upgrade_backup() {
             "{file} does not hold exactly one block:\n{site}"
         );
     }
-    let (valid, out, err) = host.run("nginx -t");
+    let ExecOutput {
+        success: valid,
+        stdout: out,
+        stderr: err,
+    } = host.run("nginx -t");
     assert!(
         valid,
         "NGINX does not load what 0.1.1 wrote back:\n{out}{err}"
     );
     for (file, port) in UPGRADE_SITES {
         assert_eq!(
-            eventually("403", || host.status_at(
+            poll_until("403", || host.status_at(
                 port,
                 "/",
                 "-A 'Mozilla/5.0 (compatible; EvilBot/1.0)'"
@@ -5206,7 +5341,11 @@ impl Apache {
     /// [`Self::apply`].
     fn apply_rhel(&self) -> String {
         let said = self.stop_bots("apply-blocks");
-        let (ok, stdout, stderr) = self.run("apachectl configtest");
+        let ExecOutput {
+            success: ok,
+            stdout,
+            stderr,
+        } = self.run("apachectl configtest");
         assert!(ok, "the generated config does not load:\n{stdout}{stderr}");
         std::thread::sleep(std::time::Duration::from_millis(700));
         self.wait_until_serving();
@@ -5259,7 +5398,11 @@ fn apache_on_rhel_blocks_from_conf_d_and_uninstalls_cleanly() {
         "uninstall said:\n{said}"
     );
     apache.sh("test ! -e /etc/httpd/conf.d/stop-bots-trusted.conf");
-    let (ok, stdout, stderr) = apache.run("apachectl configtest");
+    let ExecOutput {
+        success: ok,
+        stdout,
+        stderr,
+    } = apache.run("apachectl configtest");
     assert!(ok, "httpd's config no longer loads:\n{stdout}{stderr}");
 }
 
@@ -5441,7 +5584,7 @@ impl Traefik {
         traefik
     }
 
-    fn run(&self, cmd: &str) -> (bool, String, String) {
+    fn run(&self, cmd: &str) -> ExecOutput {
         exec_in(&self.name, cmd)
     }
 
@@ -5481,14 +5624,14 @@ impl Traefik {
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        let log = self.run("cat /var/log/traefik/traefik.log").1;
+        let log = self.run("cat /var/log/traefik/traefik.log").stdout;
         panic!("Traefik never served test.example:\n{log}");
     }
 
     /// Every router Traefik has loaded from stop-bots' file, as `(name,
     /// status, errors)`, from its API.
     fn loaded_routers(&self) -> Vec<(String, String, String)> {
-        let (_, out, _) =
+        let ExecOutput { stdout: out, .. } =
             self.run("curl -s 'http://127.0.0.1:8080/api/http/routers?per_page=1000'");
         let Ok(routers) = serde_json::from_str::<Vec<serde_json::Value>>(&out) else {
             return Vec::new();
@@ -5514,7 +5657,7 @@ impl Traefik {
     fn wait_for_routers(&self) {
         // The names under `routers:` only: the middleware and the service
         // are named alike, at the same depth.
-        let (_, written, _) = self.run(&format!(
+        let ExecOutput { stdout: written, .. } = self.run(&format!(
             "awk '/^  [a-z]/ {{ routers = ($1 == \"routers:\") }} \
              routers && /^    stop-bots[^ ]*:$/ {{ sub(\":\", \"\", $1); print $1 }}' {TRAEFIK_ROUTERS}"
         ));
@@ -5547,7 +5690,7 @@ impl Traefik {
     /// The status `host` answers `path` with over HTTP, `000` for no
     /// answer.
     fn status(&self, host: &str, path: &str, curl_args: &str) -> String {
-        let (_, stdout, _) = self.run(&format!(
+        let ExecOutput { stdout, .. } = self.run(&format!(
             "curl -s -o /dev/null -w '%{{http_code}}' -H 'Host: {host}' {curl_args} http://127.0.0.1{path}"
         ));
         stdout.trim().to_string()
@@ -5555,7 +5698,7 @@ impl Traefik {
 
     /// The same over HTTPS, on Traefik's own certificate.
     fn status_tls(&self, host: &str, path: &str, curl_args: &str) -> String {
-        let (_, stdout, _) = self.run(&format!(
+        let ExecOutput { stdout, .. } = self.run(&format!(
             "curl -sk -o /dev/null -w '%{{http_code}}' --resolve {host}:443:127.0.0.1 \
              {curl_args} https://{host}{path}"
         ));
@@ -5988,7 +6131,7 @@ impl Npmplus {
         self.dir.path().join("data")
     }
 
-    fn run(&self, cmd: &str) -> (bool, String, String) {
+    fn run(&self, cmd: &str) -> ExecOutput {
         exec_in(&self.name, cmd)
     }
 
@@ -6044,7 +6187,11 @@ impl Npmplus {
     /// One call to NPMplus's API, signed in by the cookie `/api/tokens`
     /// sets, asserting it succeeded.
     fn api(&self, method: &str, path: &str, body: &str) -> String {
-        let (_, out, err) = self.run(&format!(
+        let ExecOutput {
+            stdout: out,
+            stderr: err,
+            ..
+        } = self.run(&format!(
             "curl -sk -b /tmp/jar -c /tmp/jar -X {method} -H 'Content-Type: application/json' \
              -w '\\n%{{http_code}}' -d '{body}' https://127.0.0.1:81{path}"
         ));
@@ -6058,7 +6205,7 @@ impl Npmplus {
 
     fn wait_until_serving(&self) {
         for _ in 0..300 {
-            let (_, status, _) =
+            let ExecOutput { stdout: status, .. } =
                 self.run("curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:81/api/");
             if status == "200" {
                 return;
@@ -6075,7 +6222,7 @@ impl Npmplus {
 
     /// The status `host` answers `path` with, `000` for no answer.
     fn status(&self, host: &str, path: &str, curl_args: &str) -> String {
-        let (_, stdout, _) = self.run(&format!(
+        let ExecOutput { stdout, .. } = self.run(&format!(
             "curl -s -o /dev/null -w '%{{http_code}}' -H 'Host: {host}' {curl_args} http://127.0.0.1{path}"
         ));
         stdout.trim().to_string()
@@ -6387,7 +6534,7 @@ fn reach(server: &Server, from: &str, host: &str) -> String {
         "victim" => "nsenter --net=/run/netns/victim ",
         other => panic!("no such sender: {other}"),
     };
-    let (_, stdout, _) = server.run(&format!(
+    let ExecOutput { stdout, .. } = server.run(&format!(
         "{prefix}curl -s -o /dev/null -w '%{{http_code}}' --max-time 3 http://{host}:8080/"
     ));
     stdout.trim().to_string()
@@ -6711,7 +6858,7 @@ fn modsecurity_detects_then_blocks_and_learns_its_exclusions() {
     server.stop_bots("set-modsecurity --mode detect");
     server.apply_and_reload_modsecurity();
     let code = |port: u16, extra: &str, path: &str| {
-        let (_, stdout, _) = server.run(&format!(
+        let ExecOutput { stdout, .. } = server.run(&format!(
             "curl -s -o /dev/null -w '%{{http_code}}' {extra} 'http://127.0.0.1:{port}{path}'"
         ));
         stdout.trim().to_string()

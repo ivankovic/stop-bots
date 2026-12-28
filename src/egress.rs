@@ -248,7 +248,7 @@ impl FeedKind {
     /// says otherwise. Only Feodo's: it lists servers that are botnet C&C
     /// now, and nothing else. The scan-derived list names servers that may
     /// have been rented to someone else since, and DROP whole networks.
-    pub fn contains_by_default(self) -> bool {
+    pub fn allows_containment_by_default(self) -> bool {
         self == FeedKind::Feodo
     }
 
@@ -287,7 +287,7 @@ impl FeedKind {
             url: self.urls().join(" "),
             kind: self.kind(),
             builtin: true,
-            contain: self.contains_by_default(),
+            contain: self.allows_containment_by_default(),
         }
     }
 }

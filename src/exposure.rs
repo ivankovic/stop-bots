@@ -524,7 +524,10 @@ fn contains(body: &[u8], needle: &str) -> bool {
     String::from_utf8_lossy(body).contains(needle)
 }
 
-fn contains_ignoring_case(body: &[u8], needle: &str) -> bool {
+/// Whether the body contains `needle`, ignoring case. Only the body is
+/// lowercased, so the needle must be lowercase already — an uppercase or
+/// mixed-case needle would never match.
+fn contains_lowercase_needle(body: &[u8], needle: &str) -> bool {
     String::from_utf8_lossy(body)
         .to_ascii_lowercase()
         .contains(needle)
@@ -566,7 +569,7 @@ fn svn_entries(body: &[u8]) -> bool {
 }
 
 fn aws_credentials(body: &[u8]) -> bool {
-    contains_ignoring_case(body, "aws_access_key_id")
+    contains_lowercase_needle(body, "aws_access_key_id")
 }
 
 fn private_key(body: &[u8]) -> bool {
@@ -592,7 +595,7 @@ fn sql_dump(body: &[u8]) -> bool {
             "postgresql database dump",
         ]
         .iter()
-        .any(|needle| contains_ignoring_case(body, needle))
+        .any(|needle| contains_lowercase_needle(body, needle))
 }
 
 fn wp_config(body: &[u8]) -> bool {

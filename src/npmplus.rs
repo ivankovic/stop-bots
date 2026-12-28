@@ -266,11 +266,12 @@ fn http_block() -> String {
     crate::nginx::marked(&format!("include {CONTAINER_OWN_DIR}/*.conf;\n"))
 }
 
-/// Why `server_name`'s `config` cannot be written, if it cannot: it is not
-/// the host-wide one, `written`, and NPMplus has no file of its own for
-/// one host that stop-bots may write.
-fn refusal(server_name: &str, config: &BlockConfig, written: Option<&str>) -> Option<String> {
-    (block(config).as_deref() != written).then(|| {
+/// Why `server_name`'s `config` cannot be written, if it cannot: its
+/// rendered block differs from `reference` — the host-wide block being
+/// applied, or the one already on disk — and NPMplus has no file of its
+/// own for one host that stop-bots may write.
+fn refusal(server_name: &str, config: &BlockConfig, reference: Option<&str>) -> Option<String> {
+    (block(config).as_deref() != reference).then(|| {
         format!(
             "{server_name} has settings of its own, and NPMplus rewrites each host's own file \
              whenever it is saved, so stop-bots writes one rule for every host, in \
@@ -288,9 +289,9 @@ pub fn blocks_for_file(
     site_configs: &[(String, BlockConfig)],
     default_config: &BlockConfig,
 ) -> Result<String> {
-    let written = block(default_config);
+    let host_wide = block(default_config);
     for (name, config) in site_configs {
-        if let Some(why) = refusal(name, config, written.as_deref()) {
+        if let Some(why) = refusal(name, config, host_wide.as_deref()) {
             anyhow::bail!("refusing to apply {name}: {why}");
         }
     }

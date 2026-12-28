@@ -17,9 +17,8 @@
 
 //! Downloads and normalizes the "bad user-agents" blocklist from
 //! [nginx-ultimate-bad-bot-blocker], a community-maintained list of known
-//! vulnerability scanners, security tools and other malicious bots. This is
-//! the first source that actually populates `is_scanner` — the other two
-//! sources in this module only ever cover AI/search crawlers (see TODO.md).
+//! vulnerability scanners, security tools and other malicious bots. Every
+//! entry this parser produces is tagged `is_scanner`.
 //!
 //! [nginx-ultimate-bad-bot-blocker]: https://github.com/mitchellkrogza/nginx-ultimate-bad-bot-blocker
 

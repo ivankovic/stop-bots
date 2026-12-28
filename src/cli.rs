@@ -183,8 +183,8 @@ pub(crate) enum Command {
         root: Option<PathBuf>,
         /// Skip reloading the web server after writing config changes (e.g. for
         /// tests, or to review the written config before it goes live).
-        /// Applying is a no-op without a reload, so real usage wants this
-        /// left on.
+        /// The config files are written either way; without the reload the
+        /// new rules stay inactive, so real usage leaves this flag off.
         #[arg(long)]
         no_reload: bool,
         /// Print which files would change, and change nothing but storing
@@ -1973,8 +1973,8 @@ pub(crate) enum UninstallTarget {
     /// The blocks in every site, the generated conf.d (or Apache's
     /// conf-enabled) files and /etc/stop-bots/nginx (or apache), or
     /// Traefik's routers file, for the web server the host settings choose.
-    #[value(alias = "web-server")]
-    Nginx,
+    #[value(name = "nginx", alias = "web-server")]
+    WebServer,
     /// The live nft table or iptables chain, the boot unit and the
     /// firewall scripts.
     Firewall,
@@ -1987,7 +1987,7 @@ pub(crate) enum UninstallTarget {
 impl From<UninstallTarget> for stop_bots::uninstall::Target {
     fn from(target: UninstallTarget) -> Self {
         match target {
-            UninstallTarget::Nginx => Self::Nginx,
+            UninstallTarget::WebServer => Self::Nginx,
             UninstallTarget::Firewall => Self::Firewall,
             UninstallTarget::Cron => Self::Cron,
             UninstallTarget::All => Self::All,

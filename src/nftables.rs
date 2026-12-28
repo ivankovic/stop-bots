@@ -275,29 +275,44 @@ impl std::fmt::Display for Prefix {
     }
 }
 
-/// How long an element stays: `None` for ever, otherwise seconds from
-/// when the script is loaded.
-type Lifetime = Option<u64>;
+/// How long an element stays in the kernel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lifetime {
+    /// The rule had already ended when the script was rendered: the
+    /// element is left out entirely.
+    Expired,
+    /// No timeout: the kernel keeps the element until the table is reset.
+    Permanent,
+    /// Seconds from when the script is loaded, after which the kernel
+    /// removes the element.
+    Timed(u64),
+}
 
 /// Whether something that lasts `a` covers everything that lasts `b`.
+/// `Expired` never reaches here — expired rules are filtered out before
+/// any element is built — but an expired element would cover nothing and
+/// be covered by everything.
 fn lasts_as_long(a: Lifetime, b: Lifetime) -> bool {
     match (a, b) {
-        (None, _) => true,
-        (Some(_), None) => false,
-        (Some(a), Some(b)) => a >= b,
+        (Lifetime::Expired, _) => false,
+        (_, Lifetime::Expired) => true,
+        (Lifetime::Permanent, _) => true,
+        (Lifetime::Timed(_), Lifetime::Permanent) => false,
+        (Lifetime::Timed(a), Lifetime::Timed(b)) => a >= b,
     }
 }
 
-/// What is left of `rule`'s life at `now`, or `None` if it has already
-/// ended and must not be rendered at all.
+/// What is left of `rule`'s life at `now`: [`Lifetime::Expired`] if it
+/// has already ended and must not be rendered at all.
 ///
-/// At least one second, never zero: `timeout 0s` means *no* timeout to
-/// nft, which would turn a block about to lapse into a permanent one.
-fn remaining(rule: &FirewallRule, now: i64) -> Option<Lifetime> {
+/// A timed rule keeps at least one second, never zero: `timeout 0s`
+/// means *no* timeout to nft, which would turn a block about to lapse
+/// into a permanent one.
+fn remaining(rule: &FirewallRule, now: i64) -> Lifetime {
     match rule.expires_at {
-        None => Some(None),
-        Some(at) if at <= now => None,
-        Some(at) => Some(Some(u64::try_from(at - now).unwrap_or(1).max(1))),
+        None => Lifetime::Permanent,
+        Some(at) if at <= now => Lifetime::Expired,
+        Some(at) => Lifetime::Timed(u64::try_from(at - now).unwrap_or(1).max(1)),
     }
 }
 
@@ -344,7 +359,9 @@ struct NamedSet {
 
 impl NamedSet {
     fn has_timeouts(&self) -> bool {
-        self.elements.iter().any(|e| e.lifetime.is_some())
+        self.elements
+            .iter()
+            .any(|e| matches!(e.lifetime, Lifetime::Timed(_)))
     }
 }
 
@@ -373,9 +390,10 @@ impl Plan {
                 skipped.push(rule.address.clone());
                 continue;
             };
-            let Some(lifetime) = remaining(rule, now) else {
+            let lifetime = remaining(rule, now);
+            if matches!(lifetime, Lifetime::Expired) {
                 continue;
-            };
+            }
             let element = Element { prefix, lifetime };
 
             // The latest stage this rule can join without changing any
@@ -442,14 +460,9 @@ impl Plan {
     }
 }
 
-/// The elements of one stage and family, as sets that each hold no two
-/// overlapping elements — see "Why not `auto-merge`" in the module docs.
-///
-/// Layer 0 is every element that is not inside another; layer 1, those
-/// inside exactly one; and so on. Order within a layer follows the input,
-/// so the script reads in the order the rules were given.
-fn layers(elements: &[Element]) -> Vec<Vec<Element>> {
-    // The longest life asked of each distinct element.
+/// The longest life asked of each distinct element: a repeated address
+/// is one element, lasting as long as the longer of the ones given.
+fn longest_lives(elements: &[Element]) -> HashMap<Prefix, Lifetime> {
     let mut longest: HashMap<Prefix, Lifetime> = HashMap::new();
     for e in elements {
         longest
@@ -461,32 +474,62 @@ fn layers(elements: &[Element]) -> Vec<Vec<Element>> {
             })
             .or_insert(e.lifetime);
     }
+    longest
+}
+
+/// Every strictly larger range in `longest` that contains `p`, shortest
+/// first, each with the life it was given. `lengths` is the sorted list
+/// of prefix lengths present in `longest`.
+fn containing_prefixes<'a>(
+    longest: &'a HashMap<Prefix, Lifetime>,
+    lengths: &'a [u8],
+    p: Prefix,
+) -> impl Iterator<Item = (Prefix, Lifetime)> + 'a {
+    lengths
+        .iter()
+        .take_while(move |&&len| len < p.len)
+        .map(move |&len| p.truncated(len))
+        .filter_map(move |outer| longest.get(&outer).map(|&l| (outer, l)))
+}
+
+/// The prefixes no container outlasts: an element inside another that
+/// lasts at least as long is left out, because the outer one already
+/// decides it.
+fn uncovered(longest: &HashMap<Prefix, Lifetime>, lengths: &[u8]) -> HashSet<Prefix> {
+    longest
+        .iter()
+        .filter(|(&p, &l)| {
+            !containing_prefixes(longest, lengths, p).any(|(_, outer)| lasts_as_long(outer, l))
+        })
+        .map(|(&p, _)| p)
+        .collect()
+}
+
+/// The elements of one stage and family, as sets that each hold no two
+/// overlapping elements — see "Why not `auto-merge`" in the module docs.
+///
+/// Layer 0 is every element that is not inside another; layer 1, those
+/// inside exactly one; and so on. Order within a layer follows the input,
+/// so the script reads in the order the rules were given.
+fn layers(elements: &[Element]) -> Vec<Vec<Element>> {
+    // Deduplication first: one life per distinct prefix, and the prefixes
+    // a longer-lived container already decides.
+    let longest = longest_lives(elements);
     let mut lengths: Vec<u8> = longest.keys().map(|p| p.len).collect();
     lengths.sort_unstable();
     lengths.dedup();
+    let kept = uncovered(&longest, &lengths);
 
-    // Every strictly larger range in the set that contains `p`.
-    let (longest_ref, lengths_ref) = (&longest, &lengths);
-    let containers = move |p: Prefix| {
-        lengths_ref
-            .iter()
-            .take_while(move |&&len| len < p.len)
-            .map(move |&len| p.truncated(len))
-            .filter_map(move |outer| longest_ref.get(&outer).map(|&l| (outer, l)))
-    };
-    let kept: HashSet<Prefix> = longest
-        .iter()
-        .filter(|&(&p, &l)| !containers(p).any(|(_, outer)| lasts_as_long(outer, l)))
-        .map(|(&p, _)| p)
-        .collect();
-
+    // Then layer assignment: each kept element goes into the layer named
+    // by how many kept ranges contain it, written once at its first
+    // occurrence in the input.
     let mut out: Vec<Vec<Element>> = Vec::new();
     let mut written = HashSet::new();
     for e in elements {
         if !kept.contains(&e.prefix) || !written.insert(e.prefix) {
             continue;
         }
-        let depth = containers(e.prefix)
+        let depth = containing_prefixes(&longest, &lengths, e.prefix)
             .filter(|(outer, _)| kept.contains(outer))
             .count();
         if out.len() <= depth {
@@ -754,7 +797,7 @@ pub fn render_full(
         for (i, element) in set.elements.iter().enumerate() {
             out.push('\t');
             out.push_str(&element.prefix.to_string());
-            if let Some(seconds) = element.lifetime {
+            if let Lifetime::Timed(seconds) = element.lifetime {
                 out.push_str(&format!(" timeout {}", nft_duration(seconds)));
             }
             out.push_str(if i == last { "\n" } else { ",\n" });
@@ -793,7 +836,7 @@ fn flattened(addresses: &[String], v6: bool) -> Vec<Prefix> {
         .filter(|p| p.v6 == v6)
         .map(|prefix| Element {
             prefix,
-            lifetime: None,
+            lifetime: Lifetime::Permanent,
         })
         .collect();
     layers(&elements)
@@ -1512,11 +1555,15 @@ mod tests {
             for elapsed in [0, 60, 120] {
                 for &ip in &probes {
                     for port in [22, 80] {
-                        let alive = |l: Lifetime| l.is_none_or(|l| l > elapsed);
+                        let alive = |l: Lifetime| match l {
+                            Lifetime::Expired => false,
+                            Lifetime::Permanent => true,
+                            Lifetime::Timed(left) => left > elapsed,
+                        };
                         let expected = rules
                             .iter()
                             .find(|r| {
-                                alive(remaining(r, NOW).unwrap())
+                                alive(remaining(r, NOW))
                                     && r.port.is_none_or(|p| p == port)
                                     && Prefix::parse(&r.address).unwrap().contains(ip)
                             })
@@ -1695,7 +1742,12 @@ mod tests {
         let rules = vec![allow("203.0.113.7"), block("198.51.100.0/24")];
         crate::golden::assert_golden(
             "firewall-egress.nft",
-            &render_full(&rules, None, Some(&crate::testing::egress()), NOW),
+            &render_full(
+                &rules,
+                None,
+                Some(&crate::testing::block_mode_egress()),
+                NOW,
+            ),
         );
     }
 
@@ -1703,7 +1755,7 @@ mod tests {
     /// forward chain accepts outright: outbound has to be decided first.
     #[test]
     fn the_forward_chain_decides_outbound_before_it_accepts_private_sources() {
-        let script = render_full(&[], None, Some(&crate::testing::egress()), NOW);
+        let script = render_full(&[], None, Some(&crate::testing::block_mode_egress()), NOW);
         let position = |needle: &str| {
             script
                 .lines()
@@ -1726,7 +1778,7 @@ mod tests {
     fn watching_logs_outbound_attempts_and_drops_none() {
         let egress = crate::egress::Egress {
             mode: crate::egress::Mode::Watch,
-            ..crate::testing::egress()
+            ..crate::testing::block_mode_egress()
         };
         let script = render_full(&[], None, Some(&egress), NOW);
         assert!(
@@ -1744,7 +1796,7 @@ mod tests {
     /// A reply to a listed address that connected in is not a call home.
     #[test]
     fn only_connections_this_side_started_are_logged() {
-        let script = render_full(&[], None, Some(&crate::testing::egress()), NOW);
+        let script = render_full(&[], None, Some(&crate::testing::block_mode_egress()), NOW);
         for line in script
             .lines()
             .filter(|l| l.contains("log prefix \"stop-bots-egress"))
@@ -1761,7 +1813,7 @@ mod tests {
             mode: crate::egress::Mode::Off,
             destinations: Vec::new(),
             sinkhole: None,
-            ..crate::testing::egress()
+            ..crate::testing::block_mode_egress()
         };
         let script = render_full(&[], None, Some(&egress), NOW);
         assert!(
@@ -1785,7 +1837,11 @@ mod tests {
         ];
         crate::golden::assert_golden(
             "firewall-trap.nft",
-            &render_with_trap(&rules, Some(&crate::testing::trap()), NOW),
+            &render_with_trap(
+                &rules,
+                Some(&crate::testing::web_host_trap_with_mysql()),
+                NOW,
+            ),
         );
     }
 
@@ -1803,7 +1859,11 @@ mod tests {
     /// before it, whatever port it connects to.
     #[test]
     fn the_trap_comes_after_every_address_rule() {
-        let script = render_with_trap(&[allow("203.0.113.7")], Some(&crate::testing::trap()), NOW);
+        let script = render_with_trap(
+            &[allow("203.0.113.7")],
+            Some(&crate::testing::web_host_trap_with_mysql()),
+            NOW,
+        );
         let rules = input_rules(&script);
 
         let jump = rules.iter().position(|r| r.starts_with("jump ")).unwrap();
@@ -1820,7 +1880,7 @@ mod tests {
     /// chain mentions a port at all.
     #[test]
     fn the_trap_is_on_the_input_path_only() {
-        let script = render_with_trap(&[], Some(&crate::testing::trap()), NOW);
+        let script = render_with_trap(&[], Some(&crate::testing::web_host_trap_with_mysql()), NOW);
         for line in script.lines().filter(|line| line.contains("dport")) {
             assert!(
                 line.starts_with(&format!("add rule {TABLE} {CHAIN} ")),
@@ -1833,7 +1893,7 @@ mod tests {
     /// port is dropped. 3306 listens here and is not trapped.
     #[test]
     fn the_trap_logs_new_connections_at_a_rate_and_drops_every_packet() {
-        let script = render_with_trap(&[], Some(&crate::testing::trap()), NOW);
+        let script = render_with_trap(&[], Some(&crate::testing::web_host_trap_with_mysql()), NOW);
         let rules = input_rules(&script);
         let log = rules.iter().find(|r| r.contains(" log ")).unwrap();
         let drop = rules.iter().find(|r| r.ends_with(" drop")).unwrap();
